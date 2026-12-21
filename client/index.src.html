@@ -39,7 +39,8 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
 .menu .crumb { display: flex; gap: 6px; align-items: center; font-size: 13px; color: var(--muted); }
 .menu .crumb b { color: var(--fg); flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .menu .area { flex: 1; position: relative; display: flex; flex-direction: column; min-height: 0; }
-.menu .scroll { height: 22px; display: flex; align-items: center; justify-content: center; color: var(--muted); font-size: 12px; border-radius: 6px; }
+.menu .scroll { flex: none; height: 44px; display: flex; align-items: center; justify-content: center; color: var(--muted); font-size: 16px; border-radius: 8px; }
+.menu .scroll.live { font-size: 18px; font-weight: 600; border: 1px solid var(--line); }
 .menu .scroll.live { background: var(--panel2); cursor: pointer; }
 .menu .grid { flex: 1; display: grid; grid-template-columns: 1fr 1fr; grid-auto-rows: minmax(0, 1fr); gap: 6px; min-height: 0; }
 .menu .tile { display: flex; flex-direction: column; justify-content: center; align-items: center; text-align: center; padding: 4px; border-radius: 10px; background: var(--panel2); border: 1px solid var(--line); cursor: pointer; overflow: hidden; font-size: 14px; }
