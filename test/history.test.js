@@ -127,6 +127,17 @@ test('display order: segObj segments always on top, their own order kept; ORD st
   assert.deepStrictEqual(H.displayOrder(c.state(), top), ['r', 'o2', 'o1']);
 });
 
+test('softStroke keeps to the clip (the canvas): the box is cut, a stroke wholly outside gives nothing', () => {
+  const R = require('../shared/raster.js');
+  const pts = [[90, 50], [5000, 50]], clip = { x: 0, y: 0, w: 100, h: 100 };
+  const s = R.softStroke(pts, 10, [0, 0, 0], [255, 255, 255], 'soft', 2.5, clip);
+  assert.ok(s.x >= 0 && s.y >= 0 && s.x + s.r.w <= 100 && s.y + s.r.h <= 100, JSON.stringify([s.x, s.y, s.r.w, s.r.h]));
+  const full = R.softStroke(pts, 10, [0, 0, 0], [255, 255, 255], 'soft', 2.5); // the same stroke, not cut
+  const px = (o, x, y) => o.r.data[((y - o.y) * o.r.w + (x - o.x)) * 4 + 3];
+  for (const [x, y] of [[95, 50], [99, 45], [85, 58], [92, 41]]) assert.strictEqual(px(s, x, y), px(full, x, y), `same pixel at ${x},${y}`);
+  assert.strictEqual(R.softStroke([[500, 500], [600, 600]], 10, [0, 0, 0], [255, 255, 255], 'soft', 2.5, clip).r, null);
+});
+
 test('deflateRuns makes a valid zlib stream (runs as matches), so the pad can write a PNG without a deflate', () => {
   const zlib = require('zlib'), R = require('../shared/raster.js');
   const cases = [new Uint8Array(0), Uint8Array.from([1, 2, 3]), new Uint8Array(100000).fill(255), Uint8Array.from({ length: 70000 }, (_, i) => (i * 7) % 251), Uint8Array.from({ length: 5000 }, (_, i) => i % 300 < 150 ? 9 : i & 255)];
