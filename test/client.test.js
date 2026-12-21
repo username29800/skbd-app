@@ -256,6 +256,21 @@ test('strokes are kept inside the canvas: a pen off the edge does not grow the w
   assert.strictEqual(App.newInk(outside.r, outside.x, outside.y), null);
 });
 
+test('the temporary stroke layer is cleared over the whole screen, whatever transform the preview left (no afterimage)', async () => {
+  const Tools = SB.Tools, base = global.document;
+  // a 2D context that keeps its transform, as a browser's does, and records what each clearRect really covers
+  const cleared = [];
+  let m = [1, 0, 0, 1, 0, 0];
+  const ctx = new Proxy({}, { get: (t, k) => k === 'setTransform' ? (...a) => { m = a; } : k === 'clearRect' ? (x, y, w, h) => cleared.push([x * m[0] + m[4], y * m[3] + m[5], w * m[0], h * m[3]]) : () => {} });
+  const ov = { width: 1600, height: 1000, getContext: () => ctx };
+  global.document = new Proxy(base, { get: (t, k) => k === 'getElementById' ? (id => id === 'ov' ? ov : t.getElementById(id)) : t[k] });
+  try {
+    m = [0.1, 0, 0, 0.1, 40, 12]; // what a preview of a large canvas leaves behind: zoomed out to a tenth
+    Tools.clearPreview();
+    assert.deepStrictEqual(cleared.pop(), [0, 0, 1600, 1000], 'the whole layer, in screen pixels');
+  } finally { global.document = base; }
+});
+
 test('.skbd encode / decode round trip of a canvas document', async () => {
   const X = SB.Exchange;
   const d = await X.canvasDoc();
