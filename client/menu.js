@@ -311,7 +311,38 @@
   const safe = f => { try { return f() || []; } catch (e) { return []; } };
   function runId(id) { const n = registry.get(id) || findDeep(id); if (!n) return; if (n.kind === 'sub' || n.kind === 'param') { UI.openAt(n); return; } run(n); }
   UI.openAt = function (n) { if (container().id === 'menuPop') UI.toggleMenu(true); M.stack = [current()]; M.param = n.kind === 'param' ? n : null; if (n.kind === 'sub') M.stack.push(n); UI.refresh(); };
+  /* the screen-edge bars: on the left, a vertical menu button bar (the menu, then each top-level group: it opens the
+     menu there, in the popup or in the side screen); along the bottom, a horizontal tool bar for the tools used most:
+     draw, erase, the advas brush (advas canvases only), open segObj and the virtual segment toggle */
+  UI.openGroup = function (id) {
+    const top = current(), g = itemsOf(top).find(x => x.id === id); if (!g) return;
+    const pop = container().id === 'menuPop', open = pop && !document.getElementById('menuPop').classList.contains('hidden');
+    if (open && M.stack[1] && M.stack[1].id === id && !M.param) { UI.toggleMenu(false); return; } // its own button again: closes the popup
+    M.stack = [top, g]; M.page = 0; M.zoom = null; M.param = null; register(g);
+    if (pop) UI.toggleMenu(true); else UI.refresh();
+  };
+  const barBtn = (icon, label, on, fn, title) => h('button', { class: on ? 'on' : '', title: title || label, onclick: e => { e.stopPropagation(); fn(); } }, h('span', { class: 'ic' }, icon), h('span', { class: 'lb' }, label));
+  UI.bars = function () {
+    const left = document.getElementById('leftbar'), bottom = document.getElementById('toolbar');
+    if (left) {
+      const top = current(), pop = container().id === 'menuPop', open = !pop || !document.getElementById('menuPop').classList.contains('hidden');
+      left.replaceChildren(
+        pop ? barBtn('☰', _t('메뉴'), open && M.stack.length === 1, () => { M.stack = [top]; M.param = null; M.zoom = null; UI.toggleMenu(); }) : null,
+        pop ? h('div', { class: 'sep' }) : null,
+        itemsOf(top).filter(x => x.kind === 'sub').map(g => barBtn(g.icon || '•', g.label, open && M.stack[1] && M.stack[1].id === g.id, () => UI.openGroup(g.id))));
+    }
+    if (bottom) {
+      const t = id => () => { Tools.set(id); UI.used(Tools.AREA[id], id); };
+      bottom.replaceChildren(
+        barBtn('✎', _t('그리기'), S.tool === 'draw' && !S.pick, t('draw')),
+        barBtn('⌫', _t('지우개'), S.tool === 'erase' && !S.pick, t('erase')),
+        advas() ? barBtn('🖌', _t('advas 브러시'), S.tool === 'brush' && !S.pick, t('brush')) : null,
+        barBtn('👁', _t('segObj 열기'), S.tool === 'open' && !S.pick, t('open')),
+        barBtn('👻', _t('가상 세그먼트'), !!st().virtualMode, () => { st().virtualMode = !st().virtualMode; App.save(); UI.refresh(); toast(st().virtualMode ? _t('가상 세그먼트로 그립니다') : _t('일반 세그먼트로 그립니다')); }, _t('가상 세그먼트로 그리기 켜기/끄기')));
+    }
+  };
   UI.quiver = function () {
+    UI.bars();
     const q = document.getElementById('quiver'); if (!q) return;
     const cur = st().quiverCur || S.tool;
     const curLabel = S.pick ? '📍 ' + S.pick.label + ` (${S.pick.pts.length}/${S.pick.n})` : fnLabel(cur) || cur;

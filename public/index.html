@@ -64,6 +64,13 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
 .menu .param { flex: 1; display: flex; flex-direction: column; gap: 8px; padding: 4px; overflow: auto; }
 .menu .param .row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
 .menu .param .big { font-size: 26px; text-align: center; padding: 10px; background: var(--panel2); border-radius: 10px; }
+#leftbar { flex: none; width: 56px; display: flex; flex-direction: column; gap: 4px; padding: 6px 4px; background: var(--panel); border-right: 1px solid var(--line); overflow-y: auto; }
+#leftbar button, #toolbar button { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; padding: 6px 2px; border-radius: 8px; min-height: 48px; }
+#leftbar button .ic, #toolbar button .ic { font-size: 19px; line-height: 1.1; }
+#leftbar button .lb, #toolbar button .lb { font-size: 10px; line-height: 1.15; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#leftbar .sep { height: 1px; background: var(--line); margin: 2px 4px; flex: none; }
+#toolbar { display: flex; gap: 6px; padding: 6px; background: var(--panel); border-top: 1px solid var(--line); }
+#toolbar button { flex: 1; min-width: 0; }
 #quiver { display: flex; gap: 6px; padding: 6px; background: var(--panel); border-top: 1px solid var(--line); }
 #quiver .cur { flex: 1; }
 #quiverPanel { position: absolute; left: 8px; right: 8px; bottom: 6px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 8px; display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; box-shadow: 0 6px 24px rgba(0,0,0,.18); z-index: 12; }
@@ -130,11 +137,13 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
     <button id="bMenu">☰</button>
   </div>
   <div id="main">
+    <div id="leftbar"></div>
     <div id="stage"><canvas id="cv"></canvas><canvas id="ov"></canvas></div>
     <div id="side" class="hidden"></div>
     <div id="menuPop" class="hidden"></div>
   </div>
   <div id="quiver"></div>
+  <div id="toolbar"></div>
 </div>
 <div id="display" class="hidden"></div>
 <div id="dialog" class="hidden"></div>
@@ -3655,7 +3664,38 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
   const safe = f => { try { return f() || []; } catch (e) { return []; } };
   function runId(id) { const n = registry.get(id) || findDeep(id); if (!n) return; if (n.kind === 'sub' || n.kind === 'param') { UI.openAt(n); return; } run(n); }
   UI.openAt = function (n) { if (container().id === 'menuPop') UI.toggleMenu(true); M.stack = [current()]; M.param = n.kind === 'param' ? n : null; if (n.kind === 'sub') M.stack.push(n); UI.refresh(); };
+  /* the screen-edge bars: on the left, a vertical menu button bar (the menu, then each top-level group: it opens the
+     menu there, in the popup or in the side screen); along the bottom, a horizontal tool bar for the tools used most:
+     draw, erase, the advas brush (advas canvases only), open segObj and the virtual segment toggle */
+  UI.openGroup = function (id) {
+    const top = current(), g = itemsOf(top).find(x => x.id === id); if (!g) return;
+    const pop = container().id === 'menuPop', open = pop && !document.getElementById('menuPop').classList.contains('hidden');
+    if (open && M.stack[1] && M.stack[1].id === id && !M.param) { UI.toggleMenu(false); return; } // its own button again: closes the popup
+    M.stack = [top, g]; M.page = 0; M.zoom = null; M.param = null; register(g);
+    if (pop) UI.toggleMenu(true); else UI.refresh();
+  };
+  const barBtn = (icon, label, on, fn, title) => h('button', { class: on ? 'on' : '', title: title || label, onclick: e => { e.stopPropagation(); fn(); } }, h('span', { class: 'ic' }, icon), h('span', { class: 'lb' }, label));
+  UI.bars = function () {
+    const left = document.getElementById('leftbar'), bottom = document.getElementById('toolbar');
+    if (left) {
+      const top = current(), pop = container().id === 'menuPop', open = !pop || !document.getElementById('menuPop').classList.contains('hidden');
+      left.replaceChildren(
+        pop ? barBtn('☰', _t('메뉴'), open && M.stack.length === 1, () => { M.stack = [top]; M.param = null; M.zoom = null; UI.toggleMenu(); }) : null,
+        pop ? h('div', { class: 'sep' }) : null,
+        itemsOf(top).filter(x => x.kind === 'sub').map(g => barBtn(g.icon || '•', g.label, open && M.stack[1] && M.stack[1].id === g.id, () => UI.openGroup(g.id))));
+    }
+    if (bottom) {
+      const t = id => () => { Tools.set(id); UI.used(Tools.AREA[id], id); };
+      bottom.replaceChildren(
+        barBtn('✎', _t('그리기'), S.tool === 'draw' && !S.pick, t('draw')),
+        barBtn('⌫', _t('지우개'), S.tool === 'erase' && !S.pick, t('erase')),
+        advas() ? barBtn('🖌', _t('advas 브러시'), S.tool === 'brush' && !S.pick, t('brush')) : null,
+        barBtn('👁', _t('segObj 열기'), S.tool === 'open' && !S.pick, t('open')),
+        barBtn('👻', _t('가상 세그먼트'), !!st().virtualMode, () => { st().virtualMode = !st().virtualMode; App.save(); UI.refresh(); toast(st().virtualMode ? _t('가상 세그먼트로 그립니다') : _t('일반 세그먼트로 그립니다')); }, _t('가상 세그먼트로 그리기 켜기/끄기')));
+    }
+  };
   UI.quiver = function () {
+    UI.bars();
     const q = document.getElementById('quiver'); if (!q) return;
     const cur = st().quiverCur || S.tool;
     const curLabel = S.pick ? '📍 ' + S.pick.label + ` (${S.pick.pts.length}/${S.pick.n})` : fnLabel(cur) || cur;
