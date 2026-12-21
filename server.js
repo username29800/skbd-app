@@ -54,7 +54,7 @@ function makeFeed(keep, wait) {
 function createApp(o) {
   o = o || {};
   const dataDir = path.resolve(o.dataDir || process.env.SB_DATA || path.join(__dirname, 'data'));
-  const store = new Store(dataDir);
+  const store = new Store(dataDir, { deriveSync: o.deriveSync });
   const inst = new Instances(store);
   const feed = makeFeed(512, o.pollWait || 25000);
   const queues = new Map();
@@ -454,7 +454,7 @@ function createApp(o) {
 
   const server = http.createServer((req, res) => { handle(req, res); });
   server.on('close', () => { finalizer.flushAll(); feed.release(); });
-  return { server, store, inst, feed, queue, finalizer, setupCode, close: () => new Promise(r => { finalizer.flushAll(); feed.release(); server.close(() => r()); server.closeAllConnections && server.closeAllConnections(); }) };
+  return { server, store, inst, feed, queue, finalizer, setupCode, close: () => new Promise(r => { finalizer.flushAll(); store.deriver.close(); feed.release(); server.close(() => r()); server.closeAllConnections && server.closeAllConnections(); }) };
 }
 
 if (require.main === module) {

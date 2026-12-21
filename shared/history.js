@@ -27,8 +27,12 @@
  *
  * State (the segment reference buffer): { w, h, segs: { id: { src, x, y, w, h, k? } }, order: [id...] bottom first, last }
  *   k: 'o' for object segments (segObj / attachment), whose source is not a raster
- * Sources (the segment source buffer, shared by every canvas of one end): immutable, by id; derived rasters ("d" ids)
- * are recipes until someone needs their pixels.
+ * Sources (the segment source buffer, shared by every canvas of one end): immutable, by id. MRG, SUB, CAP and RSZ make
+ * a new source ("d" id, named after its recipe). The output end stores its pixels as a source of its own (server/derive.js,
+ * off the request path), and from then on it needs none of its inputs: the sources a merge took in stay only while a
+ * history entry (a state within the timeline) still reaches them. When compaction drops the entries outside the latest
+ * KEEP (32) changes, those inputs are reached by nothing and the source GC removes them. Until its pixels are stored,
+ * a derived source is a recipe that keeps its inputs alive (the pads compute recipes themselves).
  */
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory(require('./codec.js'), require('./raster.js'));
@@ -64,7 +68,8 @@
   /* ---------------- sources ---------------- */
   class Sources {
     /** loader(id) -> source | recipe-holder | undefined (sync); onAdd(id, text) / onRecipe(id, recipe): persistence hooks */
-    constructor(o) { o = o || {}; this.map = new Map(); this.recipes = new Map(); this.loader = o.loader || null; this.onAdd = o.onAdd || null; this.onRecipe = o.onRecipe || null; this.texts = new Map(); }
+    /** stored(id): the source's own text is stored (a derived source whose pixels were saved needs no recipe any more) */
+    constructor(o) { o = o || {}; this.map = new Map(); this.recipes = new Map(); this.loader = o.loader || null; this.onAdd = o.onAdd || null; this.onRecipe = o.onRecipe || null; this.stored = o.stored || null; this.texts = new Map(); }
     /** source text (wire) -> id; the decoded source is kept */
     addText(text) {
       const id = C.newSourceId(text);
@@ -77,9 +82,20 @@
     textOf(id) { if (!this.texts.has(id)) { const s = this.get(id); if (!s) return null; this.texts.set(id, C.encodeSource(s)); } return this.texts.get(id); }
     recipe(r) {
       const id = 'd' + C.hashStr(JSON.stringify(r));
-      if (!this.recipes.has(id)) { this.recipes.set(id, r); if (this.onRecipe) this.onRecipe(id, r); }
+      if (this.recipes.has(id) || this.texts.has(id) || (this.stored && this.stored(id))) return id; // known, or already its own source
+      this.recipes.set(id, r); if (this.onRecipe) this.onRecipe(id, r);
       return id;
     }
+    /** the recipe of a derived source whose pixels are not stored yet (null once they are) */
+    recipeOf(id) {
+      if (this.recipes.has(id)) return this.recipes.get(id);
+      if (this.texts.has(id) || !this.loader || (this.stored && this.stored(id))) return null;
+      const got = this.loader(id);
+      if (got && got.recipe) { this.recipes.set(id, got.recipe); return got.recipe; }
+      return null;
+    }
+    /** a derived source's pixels were stored as its own source text: it no longer needs its recipe's inputs */
+    materialized(id, text) { this.texts.set(id, text); this.recipes.delete(id); }
     has(id) { return this.map.has(id); }
     /** the source (materialising a derived raster from its recipe), or null when it (or an input) is not here */
     get(id) {
@@ -108,7 +124,7 @@
       into = into || new Set();
       if (into.has(id)) return into;
       into.add(id);
-      const r = this.recipes.get(id);
+      const r = this.recipeOf(id); // a pending recipe keeps its inputs (also one only on disk, after a restart)
       if (r) for (const s of recipeInputs(r)) this.closure(s, into);
       return into;
     }
