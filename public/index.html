@@ -441,6 +441,33 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
     for (let i = 0; i < u8.length; i++) c = CRC[(c ^ u8[i]) & 255] ^ (c >>> 8);
     return (c ^ 0xffffffff) >>> 0;
   }
+  /* a small zlib stream for encodePNG where no deflate is at hand (the browser pad): one fixed-Huffman block whose only
+     matches are runs (distance 1). Flat pictures, like a new blank image segObj, come out a few kilobytes. */
+  const LEN_BASE = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258];
+  const LEN_EXTRA = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0];
+  function deflateRuns(u8) {
+    const out = [0x78, 0x01]; let acc = 0, nb = 0;
+    const bits = (v, n) => { for (let i = 0; i < n; i++) { acc |= ((v >> i) & 1) << nb; if (++nb === 8) { out.push(acc); acc = 0; nb = 0; } } };
+    const huff = (code, len) => { for (let i = len - 1; i >= 0; i--) bits((code >> i) & 1, 1); };
+    const sym = v => { if (v < 144) huff(0x30 + v, 8); else if (v < 256) huff(0x190 + v - 144, 9); else if (v < 280) huff(v - 256, 7); else huff(0xc0 + v - 280, 8); };
+    bits(1, 1); bits(1, 2); // the last block, fixed Huffman codes
+    const n = u8.length;
+    for (let i = 0; i < n;) {
+      if (i > 0 && u8[i] === u8[i - 1]) {
+        let L = 0; while (L < 258 && i + L < n && u8[i + L] === u8[i - 1]) L++;
+        if (L >= 3) {
+          let k = LEN_BASE.length - 1; while (LEN_BASE[k] > L) k--;
+          sym(257 + k); bits(L - LEN_BASE[k], LEN_EXTRA[k]); huff(0, 5); // distance 1: code 0, no extra bits
+          i += L; continue;
+        }
+      }
+      sym(u8[i++]);
+    }
+    sym(256); if (nb) out.push(acc);
+    let a = 1, b = 0; for (let i = 0; i < n; i++) { a = (a + u8[i]) % 65521; b = (b + a) % 65521; }
+    out.push(b >>> 8 & 255, b & 255, a >>> 8 & 255, a & 255);
+    return Uint8Array.from(out);
+  }
   function encodePNG(r, deflateSync) {
     const raw = new Uint8Array((r.w * 4 + 1) * r.h);
     for (let y = 0; y < r.h; y++) { raw[y * (r.w * 4 + 1)] = 0; raw.set(r.data.subarray(y * r.w * 4, (y + 1) * r.w * 4), y * (r.w * 4 + 1) + 1); }
@@ -455,13 +482,13 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
     };
     const ihdr = new Uint8Array(13), dv = new DataView(ihdr.buffer);
     dv.setUint32(0, r.w); dv.setUint32(4, r.h); ihdr[8] = 8; ihdr[9] = 6;
-    chunk('IHDR', ihdr); chunk('IDAT', new Uint8Array(deflateSync(raw))); chunk('IEND', new Uint8Array(0));
+    chunk('IHDR', ihdr); chunk('IDAT', new Uint8Array((deflateSync || deflateRuns)(raw))); chunk('IEND', new Uint8Array(0));
     const total = 8 + chunks.reduce((n, c) => n + c.length, 0), out = new Uint8Array(total);
     out.set([137, 80, 78, 71, 13, 10, 26, 10]);
     let o = 8; for (const c of chunks) { out.set(c, o); o += c.length; }
     return out;
   }
-  return { blank, resize, over, merge, subtract, capture, filled, isEmpty, strokeRaster, samplePath, strokeWeights, softStroke, scribeRadius, compose, encodePNG, crc32 };
+  return { blank, resize, over, merge, subtract, capture, filled, isEmpty, strokeRaster, samplePath, strokeWeights, softStroke, scribeRadius, compose, encodePNG, deflateRuns, crc32 };
 });
 
 </script>
@@ -2744,7 +2771,7 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
   const DEFAULTS = {
     variant: null, storage: 'cache', theme: 'Terracotta', dark: false, editorTheme: 'sboard',
     brush: { rOut: 3, rIn: 0, color: '#1b1b1b' }, eraser: { rOut: 14, rIn: 0 }, modify: { rErase: 10, rDraw: 3 }, lineR: 3,
-    autoClearLines: true, dyn: { enabled: true, defaultOn: true, small: 48 }, selectAddShown: false, virtualMode: false,
+    autoClearLines: true, dyn: { enabled: true, defaultOn: true, small: 48 }, selectAddShown: false, virtualMode: false, objMode: false,
     angle: 60, angleUnit: 'deg', text: { size: 32, color: '#1b1b1b' },
     advas: { kind: 'flat', r: 6, color: '#1b1b1b', colors: '#e03131,#f08c00,#2f9e44,#1971c2,#7048e8', slope: 1, shuffle: false, rFn: 'r', pick: 'median', scribeGrow: 1, scribeShrink: 1 },
     calc: { expr: 'sin(x)', xr: [-10, 10], integ: false, ab: [0, 3.14159], w: 480, h: 320, angle: 'rad' },
@@ -2753,7 +2780,7 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
   const S = SB.S = {
     settings: JSON.parse(JSON.stringify(DEFAULTS)), info: null, canvases: [], cid: null,
     doc: null, vdoc: null, vdocs: {}, rev: 0, actions: [], syncJSON: null, shown: null,
-    tool: 'draw', sel: [], selWorld: 'main', selVisible: false, premerge: { main: {}, virtual: {} },
+    tool: 'draw', sel: [], selWorld: 'main', selVisible: false, objSel: null, premerge: { main: {}, virtual: {} },
     lineSrc: [], lineDst: [], contPts: [], shapePts: [], shapeKind: 'circle', pick: null,
     vp: null, explorer: null, traces: [], geom: false, live: null, ended: false,
   };
@@ -2897,6 +2924,20 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
     return null;
   };
 
+  /** the topmost object segment (segObj, plc, virtual segObj or attachment) at (x, y), or null: the segObj
+      interactive mode only looks at these */
+  App.hitObj = function (x, y) {
+    for (const w of ['virtual', 'main']) {
+      const st = w === 'virtual' ? (S.vdoc && S.vdoc.state()) : App.state(w); if (!st) continue;
+      const ids = H.displayOrder(st, (id, g) => R.isTop(g));
+      for (let i = ids.length - 1; i >= 0; i--) { const g = st.segs[ids[i]]; if (g && g.k === 'o' && x >= g.x && y >= g.y && x < g.x + g.w && y < g.y + g.h) return ids[i]; }
+    }
+    return null;
+  };
+  /** the segObj picked in the interactive mode (its own selection, apart from the segment selection) */
+  App.objSelect = function (id) { S.objSel = id || null; App.render(); if (SB.UI) SB.UI.refresh(); };
+  App.objSelected = function () { const id = S.objSel, w = id && App.worldOf(id); if (id && !w) S.objSel = null; return w ? id : null; };
+
   /* ---------------- erase / modify ---------------- */
   const meets = (g, x, y, w, h) => g.x < x + w && g.x + g.w > x && g.y < y + h && g.y + g.h > y;
   /** new segment holding the eraser mask, subtracted from every raster segment it meets (a copy per extra target) */
@@ -3023,7 +3064,7 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
       if (!ok || !await App.commit(true)) return;
     }
     if (S.vdoc && S.cid) S.vdocs[S.cid] = S.vdoc;
-    S.cid = cid; S.sel = []; S.premerge = { main: {}, virtual: {} }; S.explorer = null; S.vp = null;
+    S.cid = cid; S.sel = []; S.objSel = null; S.premerge = { main: {}, virtual: {} }; S.explorer = null; S.vp = null;
     S.vdoc = S.vdocs[cid] || new H.Canvas({ id: 'v-' + cid, name: 'virtual' }, R.sources);
     S.vdocs[cid] = S.vdoc;
     const pend = S.savedPending; S.savedPending = null;
@@ -3120,6 +3161,8 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
     if (S.pick) S.pick.pts.forEach((p, i) => dot(g, p, point, 5 * u, String(i + 1)));
     // selection (only when it was made visible) and, in synced mode after a flip, every segment's geometry
     const boxes = [];
+    const os = App.objSelected && App.objSelected(), og = os && App.state(App.worldOf(os)).segs[os];
+    if (og) boxes.push([og, acc, 3]);
     if (S.selVisible) for (const id of S.sel) { const w = App.worldOf(id); const gg = w && App.state(w).segs[id]; if (gg) boxes.push([gg, acc, id === S.sel[0] ? 2.5 : 1.5]); }
     if (S.geom && (mode === 'synced' || mode === 'integrated')) for (const id of (S.shown || st).order) { const gg = (S.shown || st).segs[id]; boxes.push([gg, point, 1]); }
     for (const [gg, color, lw] of boxes) { g.setLineDash([6 * u, 4 * u]); g.strokeStyle = color; g.lineWidth = lw * u; g.strokeRect(gg.x, gg.y, gg.w, gg.h); }
@@ -3219,12 +3262,49 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
   const AREA = { draw: 'draw', erase: 'draw', modify: 'draw', brush: 'draw', lineSrc: 'tools', lineDst: 'tools', cont: 'tools', shape: 'tools', text: 'tools', select: 'segment', selectAdd: 'segment', open: 'segment' };
   Tools.AREA = AREA;
   Tools.set = function (t) {
+    if (t === 'open') { Tools.setObjMode(!S.settings.objMode); if (SB.UI) SB.UI.used(AREA.open, 'open'); return; } // a toggle, the tool stays
     if (S.tool === 'cont' && t !== 'cont') Tools.finishContinuous();
     if (t !== 'shape') S.shapePts = [];
     S.tool = t; S.pick = null;
     if (AREA[t]) SB.UI && SB.UI.used(AREA[t], t);
     App.render(); if (SB.UI) SB.UI.refresh();
   };
+  /* ---------------- segObj interactive mode ----------------
+     A toggle laid over the current tool (segObj 열기). A stroke that starts on a segObj picks it and draws nothing; any
+     other stroke goes to the canvas with the current tool. A segObj that is picked opens when pressed again; a press
+     elsewhere drops the pick (a mere tap there draws nothing). A long press or a right click away from every segObj
+     makes a new segObj there. */
+  const LONG_MS = 600;
+  Tools.setObjMode = function (on) {
+    S.settings.objMode = !!on; if (!on) S.objSel = null;
+    App.save(); App.render(); if (SB.UI) SB.UI.refresh();
+    toast(on ? _t('segObj 인터랙티브 모드: segObj를 눌러 고르고, 한 번 더 누르면 엽니다') : _t('segObj 인터랙티브 모드를 껐습니다'));
+  };
+  let objPress = null;
+  /** pointer down in the interactive mode: 'consume' (the press is the mode's own), 'pass' (the canvas takes it) or
+      'quiet' (the canvas takes it, but a tap that never moved draws nothing: it only dropped the pick) */
+  Tools.objDown = function (p, secondary) {
+    objPress = null;
+    if (!S.settings.objMode || S.pick) return 'pass';
+    const id = App.hitObj(p[0], p[1]);
+    if (secondary) { if (id) App.objSelect(id); else Tools.objNew(p); return 'consume'; }
+    if (id) { objPress = { id, again: App.objSelected() === id }; if (!objPress.again) App.objSelect(id); return 'consume'; }
+    objPress = { at: p };
+    if (App.objSelected()) { App.objSelect(null); return 'quiet'; }
+    return 'pass';
+  };
+  /** pointer up: a picked segObj pressed again (and not dragged) opens */
+  Tools.objUp = function (moved) {
+    const k = objPress; objPress = null;
+    if (k && k.id && k.again && !moved && SB.Features) { const r = SB.Features.openSegment(k.id); if (r && r.catch) r.catch(e => toast(e.message)); }
+  };
+  /** the long press away from every segObj: a new segObj at that point */
+  Tools.objLong = function () { const k = objPress; objPress = null; if (k && k.at) Tools.objNew(k.at); };
+  Tools.objNew = function (p) {
+    if (!SB.Features) return;
+    const r = SB.Features.objCreate([Math.round(p[0]), Math.round(p[1])]); if (r && r.catch) r.catch(e => toast(e.message));
+  };
+
   /** a point request: n taps on the canvas, then done(points) */
   Tools.pick = function (label, n, done) {
     S.pick = { label, n, pts: [], done }; App.render(); if (SB.UI) SB.UI.refresh();
@@ -3318,17 +3398,27 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
     else if (t === 'shape') { S.shapePts.push(p); Tools.shapeDone(); }
     else if (t === 'text') Tools.textAt(p);
     else if (t === 'select' || t === 'selectAdd') { const id = App.hit(p[0], p[1]); if (id) App.select(id, t === 'selectAdd'); else if (t === 'select') App.unselect(); }
-    else if (t === 'open') { const id = App.hit(p[0], p[1]); if (id && SB.Features) SB.Features.openSegment(id); }
     App.render(); if (SB.UI) SB.UI.refresh();
   }
   Tools.attach = function () {
     const o = overlay();
+    let down = null, longT = null; // the press: where it started (screen px), whether it moved, the mode's verdict
+    const stopLong = () => { clearTimeout(longT); longT = null; };
+    o.addEventListener('contextmenu', e => { if (S.settings.objMode) e.preventDefault(); });
     o.addEventListener('pointerdown', e => {
       if (S.ended || !S.doc) return;
       o.setPointerCapture(e.pointerId);
       S.geom = false;
       if (S.explorer) { toast(_t('히스토리 탐색기를 닫으면 그릴 수 있습니다')); return; }
       const p = App.toCanvas(e.clientX, e.clientY);
+      stopLong(); stroke = null; pressT = null;
+      const verdict = Tools.objDown(p, e.button === 2);
+      down = { cx: e.clientX, cy: e.clientY, moved: false, verdict };
+      if (verdict === 'consume') { App.render(); return; }
+      if (S.settings.objMode && !S.pick) longT = setTimeout(() => { // held still: the mode's own, whatever the tool started
+        longT = null; if (!down || down.moved) return;
+        stroke = null; pressT = null; clearOverlay(); down.verdict = 'consume'; Tools.objLong();
+      }, LONG_MS);
       if (CONTINUOUS.has(S.tool) && !S.pick) {
         const st = S.settings;
         const r = S.tool === 'erase' ? st.eraser.rOut : S.tool === 'modify' ? st.modify.rDraw : S.tool === 'brush' ? st.advas.r : st.brush.rOut;
@@ -3337,12 +3427,17 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
       } else { stroke = null; pressT = p; }
     });
     o.addEventListener('pointermove', e => {
+      if (down && !down.moved && Math.hypot(e.clientX - down.cx, e.clientY - down.cy) > 6) { down.moved = true; stopLong(); }
       if (!stroke) return;
       const evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
       for (const ev of evs) { const p = App.toCanvas(ev.clientX, ev.clientY); stroke.pts.push([p[0], p[1], performance.now() - stroke.t0]); }
       livePreview();
     });
     const up = e => {
+      stopLong();
+      const d = down; down = null;
+      if (d && d.verdict === 'consume') { stroke = null; pressT = null; if (e.type === 'pointerup') Tools.objUp(d.moved); App.render(); return; }
+      if (d && d.verdict === 'quiet' && !d.moved) { stroke = null; pressT = null; clearOverlay(); App.render(); return; } // the tap only dropped the pick
       if (stroke) strokeEnd();
       else if (pressT) { const p = pressT; pressT = null; if (e.type === 'pointerup') tap([Math.round(p[0]), Math.round(p[1])]); }
       App.render();
@@ -3387,6 +3482,8 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
   }
   const advas = () => { const c = App.canvasInfo(); return !!(c && c.kind === 'advas'); };
   const segObjOn = () => { const c = App.canvasInfo(); return !!(c && c.segObj); };
+  /* segObj 열기 = the segObj interactive mode, a toggle laid over the current tool */
+  const objOpen = label => act('open', label, '👁', () => Tools.set('open'), { cur: () => !!st().objMode, desc: _t('켜면 segObj를 눌러 고르고 한 번 더 눌러 엽니다. 다른 곳의 획은 캔버스로 갑니다') });
   const isRoot = () => SB.Net.inst === 'root';
   const session = () => !!(S.info && S.info.session);
 
@@ -3487,11 +3584,12 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
         ]),
         sub('m-snip', _t('스니펫'), '✂', () => F().snippetMenu()),
         sub('m-obj', 'segObj', '📦', () => segObjOn() ? [
+          chg('objNew', _t('segObj 만들기'), '✚', _t('형식을 고르고, 원하면 올릴 파일도 고릅니다. 파일이 없으면 빈 segObj가 됩니다'), () => F().objCreate()),
+          objOpen(_t('segObj 열기')),
           chg('objUp', _t('파일 올리기'), '⬆', _t('파일을 고른 뒤 위치를 찍습니다 (용량 초과 시 가상 segObj)'), () => F().objUpload()),
-          tool('open', _t('segObj 열기'), '👁'),
           chg('plcNew', _t('새 plc (Penless Canvas)'), '🗂', _t('피드형 segObj를 만듭니다'), () => F().plcNew()),
           act('vobjList', _t('가상 segObj 목록'), '📦', () => F().vobjList()),
-        ] : [act('objNone', _t('segObj가 켜진 캔버스에서만 쓸 수 있습니다'), 'ⓘ', () => toast(_t('캔버스를 만들 때 segObj 지원을 켜세요')), { wide: true }), tool('open', _t('첨부 열기'), '👁')]),
+        ] : [act('objNone', _t('segObj가 켜진 캔버스에서만 쓸 수 있습니다'), 'ⓘ', () => toast(_t('캔버스를 만들 때 segObj 지원을 켜세요')), { wide: true }), objOpen(_t('첨부 열기'))]),
       ]),
       sub('m-vp', _t('뷰포트'), '🔍', [
         sub('m-vpm', 'viewport', '⬚', [
@@ -3693,7 +3791,7 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
         barBtn('✎', _t('그리기'), S.tool === 'draw' && !S.pick, t('draw')),
         barBtn('⌫', _t('지우개'), S.tool === 'erase' && !S.pick, t('erase')),
         advas() ? barBtn('🖌', _t('advas 브러시'), S.tool === 'brush' && !S.pick, t('brush')) : null,
-        barBtn('👁', _t('segObj 열기'), S.tool === 'open' && !S.pick, t('open')),
+        barBtn('👁', _t('segObj 열기'), !!st().objMode, () => Tools.set('open'), _t('segObj 인터랙티브 모드 켜기/끄기')),
         barBtn('👻', _t('가상 세그먼트'), !!st().virtualMode, () => { st().virtualMode = !st().virtualMode; App.save(); UI.refresh(); toast(st().virtualMode ? _t('가상 세그먼트로 그립니다') : _t('일반 세그먼트로 그립니다')); }, _t('가상 세그먼트로 그리기 켜기/끄기')));
     }
   };
@@ -3718,7 +3816,7 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
     const t = document.getElementById('title'); if (!t || !S.info) return;
     const c = App.canvasInfo(), i = S.info.instance;
     const ex = S.explorer ? ` · ⏱ ${S.explorer.world === 'virtual' ? _t('가상') : ''} ${S.explorer.n}/${App.world(S.explorer.world).length}` : '';
-    t.replaceChildren(h('b', null, c ? c.name : '—'), ` · ${i.name}${i.id !== i.name ? ' (' + i.id + ')' : ''} · ${App.variant()} · rev ${S.rev}${S.stale ? ' · ' + _t('플립 필요') : ''}${S.vp ? ' · 🔍' : ''}${ex}`);
+    t.replaceChildren(h('b', null, c ? c.name : '—'), ` · ${i.name}${i.id !== i.name ? ' (' + i.id + ')' : ''} · ${App.variant()} · rev ${S.rev}${S.stale ? ' · ' + _t('플립 필요') : ''}${S.vp ? ' · 🔍' : ''}${st().objMode ? ' · 👁' : ''}${ex}`);
     const n = App.dirtyCount(), d = document.getElementById('dirty');
     d.textContent = n; d.classList.toggle('hidden', !n);
   };
@@ -4313,6 +4411,80 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
       toast(_t('용량 제한을 넘거나 지원하지 않는 형식이라 가상 segObj로 저장했습니다')); return;
     }
     await F.placeObject(f, 'segobj', 'main');
+  };
+  /* segObj 만들기: a format, and a file to upload if wanted. Without a file a segObj starts empty in that format: an
+     empty text, a markdown heading, {} for JSON, an empty XML root, an empty plc feed, a blank white image, a blank
+     PDF page. Audio and video can't start empty, so they take a file. */
+  const enc = s => C.utf8.encode(s);
+  F.OBJ_FORMATS = [
+    { key: 'text', label: _t('텍스트'), icon: '📄', mime: 'text/plain', ext: 'txt', family: /^text\/plain$/, empty: () => enc('') },
+    { key: 'markdown', label: _t('마크다운'), icon: '📝', mime: 'text/markdown', ext: 'md', family: /^text\/markdown$/, empty: () => enc('# \n') },
+    { key: 'json', label: 'JSON', icon: '{}', mime: 'application/json', ext: 'json', family: /^application\/json$/, empty: () => enc('{}\n') },
+    { key: 'javascript', label: 'JavaScript', icon: 'JS', mime: 'text/javascript', ext: 'js', family: /^text\/javascript$/, empty: () => enc('') },
+    { key: 'xml', label: _t('XML (내려받기만)'), icon: '⟨⟩', mime: 'application/xml', ext: 'xml', family: /^(application|text)\/xml$/, empty: () => enc('<?xml version="1.0" encoding="UTF-8"?>\n<root/>\n') },
+    { key: 'plc', label: _t('plc 피드'), icon: '🗂', mime: 'application/x-sboard-plc', ext: 'plc', family: /^application\/x-sboard-plc$/, empty: () => enc(JSON.stringify({ posts: [] })) },
+    { key: 'image', label: _t('이미지'), icon: '🖼', mime: 'image/png', ext: 'png', family: /^image\/(jpeg|png|bmp|gif|webp)$/, empty: () => root.SBRaster.encodePNG(root.SBRaster.filled(256, 256, [255, 255, 255, 255])) },
+    { key: 'pdf', label: 'PDF', icon: '📕', mime: 'application/pdf', ext: 'pdf', family: /^application\/pdf$/, empty: () => F.blankPdf() },
+    { key: 'audio', label: _t('오디오 (파일 필요)'), icon: '🎵', mime: 'audio/mpeg', ext: 'mp3', family: /^audio\//, empty: null },
+    { key: 'video', label: _t('비디오 (파일 필요)'), icon: '🎬', mime: 'video/mp4', ext: 'mp4', family: /^video\//, empty: null },
+  ];
+  /** one blank A4 page */
+  F.blankPdf = function () {
+    const objs = ['<< /Type /Catalog /Pages 2 0 R >>', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>', '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << >> >>'];
+    let out = '%PDF-1.4\n'; const offs = [];
+    objs.forEach((b, i) => { offs.push(out.length); out += `${i + 1} 0 obj\n${b}\nendobj\n`; });
+    const x = out.length;
+    out += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n${offs.map(o => String(o).padStart(10, '0') + ' 00000 n \n').join('')}trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${x}\n%%EOF\n`;
+    return enc(out);
+  };
+  /** the work of segObj 만들기: format (a key of OBJ_FORMATS), name, file (optional), at ([x, y], else a point request).
+      An uploaded file over the canvas's size limit becomes a virtual segObj, as with 파일 올리기. Returns the segment id. */
+  F.objMake = async function (o) {
+    const fmt = F.OBJ_FORMATS.find(f => f.key === o.format); if (!fmt) throw new Error(_t('형식을 고르세요'));
+    const info = App.canvasInfo(); if (!info || !info.segObj) throw new Error(_t('segObj가 켜진 캔버스에서만 만들 수 있습니다'));
+    const file = o.file || null;
+    let mime = fmt.mime, data, name = String(o.name || '').trim() || (file ? file.name : 'new.' + fmt.ext);
+    if (file) {
+      const fm = file.type || guessMime(file.name);
+      if (!fmt.family.test(fm)) throw new Error(_t('고른 형식({0})과 파일 형식({1})이 다릅니다', fmt.label, fm));
+      mime = fm;
+      if (!/\.\w+$/.test(name)) name += '.' + ((/\.(\w+)$/.exec(file.name) || [])[1] || fmt.ext);
+      const limit = info.segObj.limit;
+      if (limit && file.size > limit) {
+        const r = await Net.api('POST', `/canvases/${S.cid}/vobj?name=${encodeURIComponent(name)}&mime=${encodeURIComponent(mime)}`, file);
+        const p = o.at || (await pick(_t('가상 segObj를 놓을 위치를 찍으세요'), 1))[0], id = App.newId();
+        App.op('virtual', id, 'NEW', [Math.round(p[0]), Math.round(p[1]), 96, 96, { t: 'o', mime, name, role: 'vobj', data: enc(JSON.stringify({ canvas: S.cid, id: r.id, size: r.size })) }]);
+        toast(_t('용량 제한을 넘어 가상 segObj로 저장했습니다')); return id;
+      }
+      data = new Uint8Array(await file.arrayBuffer());
+    } else {
+      if (!fmt.empty) throw new Error(_t('{0} 형식은 올릴 파일이 있어야 합니다', fmt.label));
+      data = fmt.empty();
+      if (!/\.\w+$/.test(name)) name += '.' + fmt.ext;
+    }
+    const p = o.at || (await pick(_t('놓을 위치(좌측 상단)를 찍으세요'), 1))[0], id = App.newId();
+    App.op('main', id, 'NEW', [Math.round(p[0]), Math.round(p[1]), 96, 96, { t: 'o', mime, name, role: 'segobj', data }]);
+    if (S.settings.objMode) App.objSelect(id);
+    return id;
+  };
+  /** segObj 만들기: the dialog (format tiles, a name, a file to upload if wanted), then objMake */
+  F.objCreate = async function (at) {
+    const info = App.canvasInfo(); if (!info || !info.segObj) { toast(_t('segObj가 켜진 캔버스에서만 만들 수 있습니다. 캔버스를 만들 때 segObj 지원을 켜세요')); return null; }
+    let fmt = F.OBJ_FORMATS[0], file = null;
+    const name = h('input', { placeholder: _t('비우면 new.{0}', fmt.ext), style: 'width:100%' });
+    const tiles = h('div', { class: 'grid', style: 'display:grid;grid-template-columns:repeat(3,1fr);gap:6px' });
+    const fileLb = h('span', { style: 'color:var(--muted)' }, _t('파일 없음 (빈 segObj)'));
+    const drawTiles = () => tiles.replaceChildren(...F.OBJ_FORMATS.map(f => h('button', { class: f === fmt ? 'on' : '', onclick: () => { fmt = f; name.placeholder = file ? file.name : _t('비우면 new.{0}', f.ext); drawTiles(); } }, f.icon + ' ' + f.label)));
+    drawTiles();
+    const pickFile = h('button', { onclick: async () => { const f = await fileInput(fmt.key === 'image' ? 'image/*' : fmt.key === 'audio' ? 'audio/*' : fmt.key === 'video' ? 'video/*' : ''); if (!f) return; file = f; fileLb.textContent = f.name + ' · ' + f.size + ' B'; name.placeholder = f.name; } }, _t('올릴 파일 고르기 (선택)'));
+    const dropFile = h('button', { onclick: () => { file = null; fileLb.textContent = _t('파일 없음 (빈 segObj)'); name.placeholder = _t('비우면 new.{0}', fmt.ext); } }, _t('파일 빼기'));
+    const body = h('div', { style: 'display:flex;flex-direction:column;gap:8px' },
+      h('b', null, _t('형식')), tiles, h('b', null, _t('이름')), name,
+      h('b', null, _t('올릴 파일')), h('div', { class: 'row', style: 'display:flex;gap:6px;align-items:center;flex-wrap:wrap' }, pickFile, dropFile, fileLb),
+      at ? h('div', { style: 'font-size:12px;color:var(--muted)' }, _t('누른 자리({0}, {1})에 만듭니다', at[0], at[1])) : null);
+    const ok = await D.openDialog(_t('segObj 만들기'), body, [[_t('취소'), null], [_t('만들기'), () => true, true]]);
+    if (!ok) return null;
+    try { return await F.objMake({ format: fmt.key, name: name.value, file, at }); } catch (e) { toast(e.message); return null; }
   };
   F.plcNew = async function () {
     const name = await D.askText(_t('plc 이름'), 'feed'); if (!name) return;

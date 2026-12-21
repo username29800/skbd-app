@@ -87,12 +87,49 @@
   const AREA = { draw: 'draw', erase: 'draw', modify: 'draw', brush: 'draw', lineSrc: 'tools', lineDst: 'tools', cont: 'tools', shape: 'tools', text: 'tools', select: 'segment', selectAdd: 'segment', open: 'segment' };
   Tools.AREA = AREA;
   Tools.set = function (t) {
+    if (t === 'open') { Tools.setObjMode(!S.settings.objMode); if (SB.UI) SB.UI.used(AREA.open, 'open'); return; } // a toggle, the tool stays
     if (S.tool === 'cont' && t !== 'cont') Tools.finishContinuous();
     if (t !== 'shape') S.shapePts = [];
     S.tool = t; S.pick = null;
     if (AREA[t]) SB.UI && SB.UI.used(AREA[t], t);
     App.render(); if (SB.UI) SB.UI.refresh();
   };
+  /* ---------------- segObj interactive mode ----------------
+     A toggle laid over the current tool (segObj 열기). A stroke that starts on a segObj picks it and draws nothing; any
+     other stroke goes to the canvas with the current tool. A segObj that is picked opens when pressed again; a press
+     elsewhere drops the pick (a mere tap there draws nothing). A long press or a right click away from every segObj
+     makes a new segObj there. */
+  const LONG_MS = 600;
+  Tools.setObjMode = function (on) {
+    S.settings.objMode = !!on; if (!on) S.objSel = null;
+    App.save(); App.render(); if (SB.UI) SB.UI.refresh();
+    toast(on ? _t('segObj 인터랙티브 모드: segObj를 눌러 고르고, 한 번 더 누르면 엽니다') : _t('segObj 인터랙티브 모드를 껐습니다'));
+  };
+  let objPress = null;
+  /** pointer down in the interactive mode: 'consume' (the press is the mode's own), 'pass' (the canvas takes it) or
+      'quiet' (the canvas takes it, but a tap that never moved draws nothing: it only dropped the pick) */
+  Tools.objDown = function (p, secondary) {
+    objPress = null;
+    if (!S.settings.objMode || S.pick) return 'pass';
+    const id = App.hitObj(p[0], p[1]);
+    if (secondary) { if (id) App.objSelect(id); else Tools.objNew(p); return 'consume'; }
+    if (id) { objPress = { id, again: App.objSelected() === id }; if (!objPress.again) App.objSelect(id); return 'consume'; }
+    objPress = { at: p };
+    if (App.objSelected()) { App.objSelect(null); return 'quiet'; }
+    return 'pass';
+  };
+  /** pointer up: a picked segObj pressed again (and not dragged) opens */
+  Tools.objUp = function (moved) {
+    const k = objPress; objPress = null;
+    if (k && k.id && k.again && !moved && SB.Features) { const r = SB.Features.openSegment(k.id); if (r && r.catch) r.catch(e => toast(e.message)); }
+  };
+  /** the long press away from every segObj: a new segObj at that point */
+  Tools.objLong = function () { const k = objPress; objPress = null; if (k && k.at) Tools.objNew(k.at); };
+  Tools.objNew = function (p) {
+    if (!SB.Features) return;
+    const r = SB.Features.objCreate([Math.round(p[0]), Math.round(p[1])]); if (r && r.catch) r.catch(e => toast(e.message));
+  };
+
   /** a point request: n taps on the canvas, then done(points) */
   Tools.pick = function (label, n, done) {
     S.pick = { label, n, pts: [], done }; App.render(); if (SB.UI) SB.UI.refresh();
@@ -186,17 +223,27 @@
     else if (t === 'shape') { S.shapePts.push(p); Tools.shapeDone(); }
     else if (t === 'text') Tools.textAt(p);
     else if (t === 'select' || t === 'selectAdd') { const id = App.hit(p[0], p[1]); if (id) App.select(id, t === 'selectAdd'); else if (t === 'select') App.unselect(); }
-    else if (t === 'open') { const id = App.hit(p[0], p[1]); if (id && SB.Features) SB.Features.openSegment(id); }
     App.render(); if (SB.UI) SB.UI.refresh();
   }
   Tools.attach = function () {
     const o = overlay();
+    let down = null, longT = null; // the press: where it started (screen px), whether it moved, the mode's verdict
+    const stopLong = () => { clearTimeout(longT); longT = null; };
+    o.addEventListener('contextmenu', e => { if (S.settings.objMode) e.preventDefault(); });
     o.addEventListener('pointerdown', e => {
       if (S.ended || !S.doc) return;
       o.setPointerCapture(e.pointerId);
       S.geom = false;
       if (S.explorer) { toast(_t('히스토리 탐색기를 닫으면 그릴 수 있습니다')); return; }
       const p = App.toCanvas(e.clientX, e.clientY);
+      stopLong(); stroke = null; pressT = null;
+      const verdict = Tools.objDown(p, e.button === 2);
+      down = { cx: e.clientX, cy: e.clientY, moved: false, verdict };
+      if (verdict === 'consume') { App.render(); return; }
+      if (S.settings.objMode && !S.pick) longT = setTimeout(() => { // held still: the mode's own, whatever the tool started
+        longT = null; if (!down || down.moved) return;
+        stroke = null; pressT = null; clearOverlay(); down.verdict = 'consume'; Tools.objLong();
+      }, LONG_MS);
       if (CONTINUOUS.has(S.tool) && !S.pick) {
         const st = S.settings;
         const r = S.tool === 'erase' ? st.eraser.rOut : S.tool === 'modify' ? st.modify.rDraw : S.tool === 'brush' ? st.advas.r : st.brush.rOut;
@@ -205,12 +252,17 @@
       } else { stroke = null; pressT = p; }
     });
     o.addEventListener('pointermove', e => {
+      if (down && !down.moved && Math.hypot(e.clientX - down.cx, e.clientY - down.cy) > 6) { down.moved = true; stopLong(); }
       if (!stroke) return;
       const evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
       for (const ev of evs) { const p = App.toCanvas(ev.clientX, ev.clientY); stroke.pts.push([p[0], p[1], performance.now() - stroke.t0]); }
       livePreview();
     });
     const up = e => {
+      stopLong();
+      const d = down; down = null;
+      if (d && d.verdict === 'consume') { stroke = null; pressT = null; if (e.type === 'pointerup') Tools.objUp(d.moved); App.render(); return; }
+      if (d && d.verdict === 'quiet' && !d.moved) { stroke = null; pressT = null; clearOverlay(); App.render(); return; } // the tap only dropped the pick
       if (stroke) strokeEnd();
       else if (pressT) { const p = pressT; pressT = null; if (e.type === 'pointerup') tap([Math.round(p[0]), Math.round(p[1])]); }
       App.render();

@@ -31,6 +31,8 @@
   }
   const advas = () => { const c = App.canvasInfo(); return !!(c && c.kind === 'advas'); };
   const segObjOn = () => { const c = App.canvasInfo(); return !!(c && c.segObj); };
+  /* segObj 열기 = the segObj interactive mode, a toggle laid over the current tool */
+  const objOpen = label => act('open', label, '👁', () => Tools.set('open'), { cur: () => !!st().objMode, desc: _t('켜면 segObj를 눌러 고르고 한 번 더 눌러 엽니다. 다른 곳의 획은 캔버스로 갑니다') });
   const isRoot = () => SB.Net.inst === 'root';
   const session = () => !!(S.info && S.info.session);
 
@@ -131,11 +133,12 @@
         ]),
         sub('m-snip', _t('스니펫'), '✂', () => F().snippetMenu()),
         sub('m-obj', 'segObj', '📦', () => segObjOn() ? [
+          chg('objNew', _t('segObj 만들기'), '✚', _t('형식을 고르고, 원하면 올릴 파일도 고릅니다. 파일이 없으면 빈 segObj가 됩니다'), () => F().objCreate()),
+          objOpen(_t('segObj 열기')),
           chg('objUp', _t('파일 올리기'), '⬆', _t('파일을 고른 뒤 위치를 찍습니다 (용량 초과 시 가상 segObj)'), () => F().objUpload()),
-          tool('open', _t('segObj 열기'), '👁'),
           chg('plcNew', _t('새 plc (Penless Canvas)'), '🗂', _t('피드형 segObj를 만듭니다'), () => F().plcNew()),
           act('vobjList', _t('가상 segObj 목록'), '📦', () => F().vobjList()),
-        ] : [act('objNone', _t('segObj가 켜진 캔버스에서만 쓸 수 있습니다'), 'ⓘ', () => toast(_t('캔버스를 만들 때 segObj 지원을 켜세요')), { wide: true }), tool('open', _t('첨부 열기'), '👁')]),
+        ] : [act('objNone', _t('segObj가 켜진 캔버스에서만 쓸 수 있습니다'), 'ⓘ', () => toast(_t('캔버스를 만들 때 segObj 지원을 켜세요')), { wide: true }), objOpen(_t('첨부 열기'))]),
       ]),
       sub('m-vp', _t('뷰포트'), '🔍', [
         sub('m-vpm', 'viewport', '⬚', [
@@ -337,7 +340,7 @@
         barBtn('✎', _t('그리기'), S.tool === 'draw' && !S.pick, t('draw')),
         barBtn('⌫', _t('지우개'), S.tool === 'erase' && !S.pick, t('erase')),
         advas() ? barBtn('🖌', _t('advas 브러시'), S.tool === 'brush' && !S.pick, t('brush')) : null,
-        barBtn('👁', _t('segObj 열기'), S.tool === 'open' && !S.pick, t('open')),
+        barBtn('👁', _t('segObj 열기'), !!st().objMode, () => Tools.set('open'), _t('segObj 인터랙티브 모드 켜기/끄기')),
         barBtn('👻', _t('가상 세그먼트'), !!st().virtualMode, () => { st().virtualMode = !st().virtualMode; App.save(); UI.refresh(); toast(st().virtualMode ? _t('가상 세그먼트로 그립니다') : _t('일반 세그먼트로 그립니다')); }, _t('가상 세그먼트로 그리기 켜기/끄기')));
     }
   };
@@ -362,7 +365,7 @@
     const t = document.getElementById('title'); if (!t || !S.info) return;
     const c = App.canvasInfo(), i = S.info.instance;
     const ex = S.explorer ? ` · ⏱ ${S.explorer.world === 'virtual' ? _t('가상') : ''} ${S.explorer.n}/${App.world(S.explorer.world).length}` : '';
-    t.replaceChildren(h('b', null, c ? c.name : '—'), ` · ${i.name}${i.id !== i.name ? ' (' + i.id + ')' : ''} · ${App.variant()} · rev ${S.rev}${S.stale ? ' · ' + _t('플립 필요') : ''}${S.vp ? ' · 🔍' : ''}${ex}`);
+    t.replaceChildren(h('b', null, c ? c.name : '—'), ` · ${i.name}${i.id !== i.name ? ' (' + i.id + ')' : ''} · ${App.variant()} · rev ${S.rev}${S.stale ? ' · ' + _t('플립 필요') : ''}${S.vp ? ' · 🔍' : ''}${st().objMode ? ' · 👁' : ''}${ex}`);
     const n = App.dirtyCount(), d = document.getElementById('dirty');
     d.textContent = n; d.classList.toggle('hidden', !n);
   };

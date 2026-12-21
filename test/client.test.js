@@ -127,6 +127,61 @@ test('a tap picks a segObj before any raster drawn over it (segObj always on top
   App.clear(); void S;
 });
 
+async function segObjCanvas() {
+  const c = await SB.Net.post('/canvases', { name: 'objs', w: 800, h: 600, segObj: { limit: 0 } });
+  await SB.App.refreshCanvases(); await SB.App.openCanvas(c.id || (c.canvas && c.canvas.id));
+}
+
+test('segObj interactive mode: pick, open on a second press, drop elsewhere, long press / right click makes one', async () => {
+  const S = SB.S, App = SB.App, Tools = SB.Tools, F = SB.Features, C = global.SBCodec;
+  const home = S.cid;
+  await segObjCanvas();
+  const o = App.newId(), big = global.SBRaster.filled(200, 200, [0, 0, 0, 255]), r = App.newId();
+  App.op('main', o, 'NEW', [100, 100, 64, 64, { t: 'o', mime: 'text/plain', name: 'n.txt', role: 'segobj', data: C.utf8.encode('x') }]);
+  App.op('main', r, 'NEW', [80, 80, 200, 200, big]); // raster over it: the segObj still takes the press
+  const opened = [], made = [], realOpen = F.openSegment, realCreate = F.objCreate;
+  F.openSegment = id => { opened.push(id); }; F.objCreate = at => { made.push(at); };
+  try {
+    assert.strictEqual(Tools.objDown([110, 110]), 'pass', 'mode off: everything goes to the canvas');
+    Tools.set('draw'); Tools.set('open');
+    assert.strictEqual(S.settings.objMode, true); assert.strictEqual(S.tool, 'draw', 'the mode lies over the tool');
+    assert.strictEqual(Tools.objDown([110, 110]), 'consume'); Tools.objUp(false);
+    assert.strictEqual(S.objSel, o); assert.deepStrictEqual(opened, [], 'the first press only picks');
+    assert.strictEqual(Tools.objDown([120, 120]), 'consume'); Tools.objUp(true);
+    assert.deepStrictEqual(opened, [], 'dragged: not opened');
+    assert.strictEqual(Tools.objDown([120, 120]), 'consume'); Tools.objUp(false);
+    assert.deepStrictEqual(opened, [o], 'pressed again: opened');
+    assert.strictEqual(Tools.objDown([400, 400]), 'quiet', 'elsewhere: the pick drops, a stroke still draws');
+    assert.strictEqual(S.objSel, null);
+    assert.strictEqual(Tools.objDown([400, 400]), 'pass', 'nothing picked: straight to the canvas');
+    Tools.objLong(); assert.deepStrictEqual(made, [[400, 400]], 'long press away from segObj: a new one there');
+    assert.strictEqual(Tools.objDown([500, 300], true), 'consume'); assert.deepStrictEqual(made[1], [500, 300], 'right click: a new one');
+    assert.strictEqual(Tools.objDown([110, 110], true), 'consume'); assert.strictEqual(S.objSel, o, 'right click on a segObj picks it');
+    assert.strictEqual(made.length, 2);
+    Tools.set('open'); assert.strictEqual(S.settings.objMode, false); assert.strictEqual(S.objSel, null, 'mode off drops the pick');
+  } finally { F.openSegment = realOpen; F.objCreate = realCreate; S.settings.objMode = false; App.clear(); }
+  void home;
+});
+
+test('segObj 만들기: a format and an optional file; without a file it starts empty in that format', async () => {
+  const S = SB.S, App = SB.App, F = SB.Features, C = global.SBCodec, R = SB.Render;
+  const src = id => { const g = App.state('main').segs[id]; return R.sources.get(g.src); };
+  const t = await F.objMake({ format: 'text', name: 'memo', at: [10, 20] });
+  let s = src(t); assert.strictEqual(s.mime, 'text/plain'); assert.strictEqual(s.name, 'memo.txt'); assert.strictEqual(s.data.length, 0);
+  assert.deepStrictEqual([App.state('main').segs[t].x, App.state('main').segs[t].y], [10, 20]);
+  s = src(await F.objMake({ format: 'markdown', at: [0, 0] })); assert.strictEqual(s.name, 'new.md'); assert.strictEqual(C.utf8.decode(s.data), '# \n');
+  s = src(await F.objMake({ format: 'image', at: [0, 0] })); assert.strictEqual(s.mime, 'image/png'); assert.deepStrictEqual(Array.from(s.data.slice(0, 4)), [137, 80, 78, 71]);
+  s = src(await F.objMake({ format: 'pdf', at: [0, 0] })); assert.ok(C.utf8.decode(s.data).startsWith('%PDF-1.4') && C.utf8.decode(s.data).trim().endsWith('%%EOF'));
+  s = src(await F.objMake({ format: 'plc', at: [0, 0] })); assert.deepStrictEqual(JSON.parse(C.utf8.decode(s.data)), { posts: [] });
+  await assert.rejects(F.objMake({ format: 'audio', at: [0, 0] }), /파일/, 'audio needs a file');
+  const file = (name, type, text) => ({ name, type, size: text.length, arrayBuffer: async () => C.utf8.encode(text).buffer });
+  s = src(await F.objMake({ format: 'json', file: file('a.json', 'application/json', '{"a":1}'), at: [0, 0] }));
+  assert.strictEqual(s.name, 'a.json'); assert.strictEqual(C.utf8.decode(s.data), '{"a":1}');
+  await assert.rejects(F.objMake({ format: 'image', file: file('a.txt', 'text/plain', 'x'), at: [0, 0] }), /다릅니다/, 'the file must fit the format');
+  assert.ok(await App.commit(true), 'the new segObj segments commit');
+  void S;
+});
+
 test('.skbd encode / decode round trip of a canvas document', async () => {
   const X = SB.Exchange;
   const d = await X.canvasDoc();

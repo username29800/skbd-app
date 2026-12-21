@@ -569,6 +569,80 @@
     }
     await F.placeObject(f, 'segobj', 'main');
   };
+  /* segObj 만들기: a format, and a file to upload if wanted. Without a file a segObj starts empty in that format: an
+     empty text, a markdown heading, {} for JSON, an empty XML root, an empty plc feed, a blank white image, a blank
+     PDF page. Audio and video can't start empty, so they take a file. */
+  const enc = s => C.utf8.encode(s);
+  F.OBJ_FORMATS = [
+    { key: 'text', label: _t('텍스트'), icon: '📄', mime: 'text/plain', ext: 'txt', family: /^text\/plain$/, empty: () => enc('') },
+    { key: 'markdown', label: _t('마크다운'), icon: '📝', mime: 'text/markdown', ext: 'md', family: /^text\/markdown$/, empty: () => enc('# \n') },
+    { key: 'json', label: 'JSON', icon: '{}', mime: 'application/json', ext: 'json', family: /^application\/json$/, empty: () => enc('{}\n') },
+    { key: 'javascript', label: 'JavaScript', icon: 'JS', mime: 'text/javascript', ext: 'js', family: /^text\/javascript$/, empty: () => enc('') },
+    { key: 'xml', label: _t('XML (내려받기만)'), icon: '⟨⟩', mime: 'application/xml', ext: 'xml', family: /^(application|text)\/xml$/, empty: () => enc('<?xml version="1.0" encoding="UTF-8"?>\n<root/>\n') },
+    { key: 'plc', label: _t('plc 피드'), icon: '🗂', mime: 'application/x-sboard-plc', ext: 'plc', family: /^application\/x-sboard-plc$/, empty: () => enc(JSON.stringify({ posts: [] })) },
+    { key: 'image', label: _t('이미지'), icon: '🖼', mime: 'image/png', ext: 'png', family: /^image\/(jpeg|png|bmp|gif|webp)$/, empty: () => root.SBRaster.encodePNG(root.SBRaster.filled(256, 256, [255, 255, 255, 255])) },
+    { key: 'pdf', label: 'PDF', icon: '📕', mime: 'application/pdf', ext: 'pdf', family: /^application\/pdf$/, empty: () => F.blankPdf() },
+    { key: 'audio', label: _t('오디오 (파일 필요)'), icon: '🎵', mime: 'audio/mpeg', ext: 'mp3', family: /^audio\//, empty: null },
+    { key: 'video', label: _t('비디오 (파일 필요)'), icon: '🎬', mime: 'video/mp4', ext: 'mp4', family: /^video\//, empty: null },
+  ];
+  /** one blank A4 page */
+  F.blankPdf = function () {
+    const objs = ['<< /Type /Catalog /Pages 2 0 R >>', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>', '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << >> >>'];
+    let out = '%PDF-1.4\n'; const offs = [];
+    objs.forEach((b, i) => { offs.push(out.length); out += `${i + 1} 0 obj\n${b}\nendobj\n`; });
+    const x = out.length;
+    out += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n${offs.map(o => String(o).padStart(10, '0') + ' 00000 n \n').join('')}trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${x}\n%%EOF\n`;
+    return enc(out);
+  };
+  /** the work of segObj 만들기: format (a key of OBJ_FORMATS), name, file (optional), at ([x, y], else a point request).
+      An uploaded file over the canvas's size limit becomes a virtual segObj, as with 파일 올리기. Returns the segment id. */
+  F.objMake = async function (o) {
+    const fmt = F.OBJ_FORMATS.find(f => f.key === o.format); if (!fmt) throw new Error(_t('형식을 고르세요'));
+    const info = App.canvasInfo(); if (!info || !info.segObj) throw new Error(_t('segObj가 켜진 캔버스에서만 만들 수 있습니다'));
+    const file = o.file || null;
+    let mime = fmt.mime, data, name = String(o.name || '').trim() || (file ? file.name : 'new.' + fmt.ext);
+    if (file) {
+      const fm = file.type || guessMime(file.name);
+      if (!fmt.family.test(fm)) throw new Error(_t('고른 형식({0})과 파일 형식({1})이 다릅니다', fmt.label, fm));
+      mime = fm;
+      if (!/\.\w+$/.test(name)) name += '.' + ((/\.(\w+)$/.exec(file.name) || [])[1] || fmt.ext);
+      const limit = info.segObj.limit;
+      if (limit && file.size > limit) {
+        const r = await Net.api('POST', `/canvases/${S.cid}/vobj?name=${encodeURIComponent(name)}&mime=${encodeURIComponent(mime)}`, file);
+        const p = o.at || (await pick(_t('가상 segObj를 놓을 위치를 찍으세요'), 1))[0], id = App.newId();
+        App.op('virtual', id, 'NEW', [Math.round(p[0]), Math.round(p[1]), 96, 96, { t: 'o', mime, name, role: 'vobj', data: enc(JSON.stringify({ canvas: S.cid, id: r.id, size: r.size })) }]);
+        toast(_t('용량 제한을 넘어 가상 segObj로 저장했습니다')); return id;
+      }
+      data = new Uint8Array(await file.arrayBuffer());
+    } else {
+      if (!fmt.empty) throw new Error(_t('{0} 형식은 올릴 파일이 있어야 합니다', fmt.label));
+      data = fmt.empty();
+      if (!/\.\w+$/.test(name)) name += '.' + fmt.ext;
+    }
+    const p = o.at || (await pick(_t('놓을 위치(좌측 상단)를 찍으세요'), 1))[0], id = App.newId();
+    App.op('main', id, 'NEW', [Math.round(p[0]), Math.round(p[1]), 96, 96, { t: 'o', mime, name, role: 'segobj', data }]);
+    if (S.settings.objMode) App.objSelect(id);
+    return id;
+  };
+  /** segObj 만들기: the dialog (format tiles, a name, a file to upload if wanted), then objMake */
+  F.objCreate = async function (at) {
+    const info = App.canvasInfo(); if (!info || !info.segObj) { toast(_t('segObj가 켜진 캔버스에서만 만들 수 있습니다. 캔버스를 만들 때 segObj 지원을 켜세요')); return null; }
+    let fmt = F.OBJ_FORMATS[0], file = null;
+    const name = h('input', { placeholder: _t('비우면 new.{0}', fmt.ext), style: 'width:100%' });
+    const tiles = h('div', { class: 'grid', style: 'display:grid;grid-template-columns:repeat(3,1fr);gap:6px' });
+    const fileLb = h('span', { style: 'color:var(--muted)' }, _t('파일 없음 (빈 segObj)'));
+    const drawTiles = () => tiles.replaceChildren(...F.OBJ_FORMATS.map(f => h('button', { class: f === fmt ? 'on' : '', onclick: () => { fmt = f; name.placeholder = file ? file.name : _t('비우면 new.{0}', f.ext); drawTiles(); } }, f.icon + ' ' + f.label)));
+    drawTiles();
+    const pickFile = h('button', { onclick: async () => { const f = await fileInput(fmt.key === 'image' ? 'image/*' : fmt.key === 'audio' ? 'audio/*' : fmt.key === 'video' ? 'video/*' : ''); if (!f) return; file = f; fileLb.textContent = f.name + ' · ' + f.size + ' B'; name.placeholder = f.name; } }, _t('올릴 파일 고르기 (선택)'));
+    const dropFile = h('button', { onclick: () => { file = null; fileLb.textContent = _t('파일 없음 (빈 segObj)'); name.placeholder = _t('비우면 new.{0}', fmt.ext); } }, _t('파일 빼기'));
+    const body = h('div', { style: 'display:flex;flex-direction:column;gap:8px' },
+      h('b', null, _t('형식')), tiles, h('b', null, _t('이름')), name,
+      h('b', null, _t('올릴 파일')), h('div', { class: 'row', style: 'display:flex;gap:6px;align-items:center;flex-wrap:wrap' }, pickFile, dropFile, fileLb),
+      at ? h('div', { style: 'font-size:12px;color:var(--muted)' }, _t('누른 자리({0}, {1})에 만듭니다', at[0], at[1])) : null);
+    const ok = await D.openDialog(_t('segObj 만들기'), body, [[_t('취소'), null], [_t('만들기'), () => true, true]]);
+    if (!ok) return null;
+    try { return await F.objMake({ format: fmt.key, name: name.value, file, at }); } catch (e) { toast(e.message); return null; }
+  };
   F.plcNew = async function () {
     const name = await D.askText(_t('plc 이름'), 'feed'); if (!name) return;
     const [p] = await pick(_t('놓을 위치를 찍으세요'), 1);
