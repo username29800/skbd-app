@@ -31,6 +31,8 @@
   }
   const advas = () => { const c = App.canvasInfo(); return !!(c && c.kind === 'advas'); };
   const segObjOn = () => { const c = App.canvasInfo(); return !!(c && c.segObj); };
+  /* segObj 열기 = the segObj interactive mode, a toggle laid over the current tool */
+  const objOpen = label => act('open', label, '👁', () => Tools.set('open'), { cur: () => !!st().objMode, desc: _t('켜면 segObj를 눌러 고르고 한 번 더 눌러 엽니다. 다른 곳의 획은 캔버스로 갑니다') });
   const isRoot = () => SB.Net.inst === 'root';
   const session = () => !!(S.info && S.info.session);
 
@@ -131,11 +133,12 @@
         ]),
         sub('m-snip', _t('스니펫'), '✂', () => F().snippetMenu()),
         sub('m-obj', 'segObj', '📦', () => segObjOn() ? [
+          chg('objNew', _t('segObj 만들기'), '✚', _t('형식을 고르고, 원하면 올릴 파일도 고릅니다. 파일이 없으면 빈 segObj가 됩니다'), () => F().objCreate()),
+          objOpen(_t('segObj 열기')),
           chg('objUp', _t('파일 올리기'), '⬆', _t('파일을 고른 뒤 위치를 찍습니다 (용량 초과 시 가상 segObj)'), () => F().objUpload()),
-          tool('open', _t('segObj 열기'), '👁'),
           chg('plcNew', _t('새 plc (Penless Canvas)'), '🗂', _t('피드형 segObj를 만듭니다'), () => F().plcNew()),
           act('vobjList', _t('가상 segObj 목록'), '📦', () => F().vobjList()),
-        ] : [act('objNone', _t('segObj가 켜진 캔버스에서만 쓸 수 있습니다'), 'ⓘ', () => toast(_t('캔버스를 만들 때 segObj 지원을 켜세요')), { wide: true }), tool('open', _t('첨부 열기'), '👁')]),
+        ] : [act('objNone', _t('segObj가 켜진 캔버스에서만 쓸 수 있습니다'), 'ⓘ', () => toast(_t('캔버스를 만들 때 segObj 지원을 켜세요')), { wide: true }), objOpen(_t('첨부 열기'))]),
       ]),
       sub('m-vp', _t('뷰포트'), '🔍', [
         sub('m-vpm', 'viewport', '⬚', [
@@ -293,10 +296,20 @@
     const btn = (icon, title, cur, fn, off) => h('button', { class: 'nav' + (cur ? ' on' : ''), title, disabled: off ? true : null, onclick: e => { e.stopPropagation(); fn(); } }, h('span', { class: 'ic' }, icon), h('span', { class: 'lb' }, title));
     return h('div', { class: 'menunav' },
       btn('⌂', _t('처음'), M.stack.length === 1 && !M.param, () => go([top])),
-      btn('◀', _t('뒤로'), false, () => { if (M.param) { M.param = null; M.zoom = null; UI.refresh(); } else if (M.stack.length > 1) go(M.stack.slice(0, -1)); }, M.stack.length < 2 && !M.param),
+      btn('◀', _t('뒤로'), false, () => UI.back(), !UI.canBack()),
       h('div', { class: 'sep' }),
       groups.map(gp => btn(gp.icon || '•', gp.label, inGroup === gp.id, () => go([top, gp]))));
   }
+  /* 뒤로: out of a parameter screen, else up to the previous menu. Shared by the menu's own navigation bar and the
+     left screen-edge bar; from that bar a closed popup menu opens at the menu it went back to. */
+  UI.canBack = () => !!M.param || M.stack.length > 1;
+  UI.back = function () {
+    if (!UI.canBack()) return;
+    M.zoom = null;
+    if (M.param) M.param = null; else { M.stack = M.stack.slice(0, -1); M.page = 0; M.stack.forEach(register); }
+    const pop = container().id === 'menuPop', el = document.getElementById('menuPop');
+    if (pop && el && el.classList.contains('hidden')) UI.toggleMenu(true); else UI.refresh();
+  };
   UI.reset = () => { M.stack = []; M.page = 0; M.zoom = null; M.param = null; registry.clear(); };
 
   /* ---------------- quiver: quick function history ---------------- */
@@ -310,25 +323,36 @@
   }
   const safe = f => { try { return f() || []; } catch (e) { return []; } };
   function runId(id) { const n = registry.get(id) || findDeep(id); if (!n) return; if (n.kind === 'sub' || n.kind === 'param') { UI.openAt(n); return; } run(n); }
-  UI.openAt = function (n) { if (container().id === 'menuPop') UI.toggleMenu(true); M.stack = [current()]; M.param = n.kind === 'param' ? n : null; if (n.kind === 'sub') M.stack.push(n); UI.refresh(); };
+  /** the menus from the top menu down to the one holding id (and to id itself), or null */
+  function pathTo(top, id) {
+    const walk = (n, path) => { if (n.id === id) return path.concat(n); if (n.kind !== 'sub') return null; let kids; try { kids = itemsOf(n); } catch (e) { kids = []; } for (const c of kids) { const r = walk(c, path.concat(n)); if (r) return r; } return null; };
+    return walk(top, []);
+  }
+  UI.openAt = function (n) {
+    if (container().id === 'menuPop') UI.toggleMenu(true);
+    current(); const path = pathTo(M.stack[0], n.id); // keep the way down from the top menu, so 뒤로 climbs it
+    M.stack = path ? (n.kind === 'sub' ? path : path.slice(0, -1)) : (n.kind === 'sub' ? [M.stack[0], n] : [M.stack[0]]);
+    M.stack.forEach(register); M.page = 0; M.zoom = null; M.param = n.kind === 'param' ? n : null; UI.refresh();
+  };
   /* the screen-edge bars: on the left, a vertical menu button bar (the menu, then each top-level group: it opens the
      menu there, in the popup or in the side screen); along the bottom, a horizontal tool bar for the tools used most:
      draw, erase, the advas brush (advas canvases only), open segObj and the virtual segment toggle */
   UI.openGroup = function (id) {
-    const top = current(), g = itemsOf(top).find(x => x.id === id); if (!g) return;
+    current(); const top = M.stack[0], g = itemsOf(top).find(x => x.id === id); if (!g) return; // the top-level groups, from any depth
     const pop = container().id === 'menuPop', open = pop && !document.getElementById('menuPop').classList.contains('hidden');
     if (open && M.stack[1] && M.stack[1].id === id && !M.param) { UI.toggleMenu(false); return; } // its own button again: closes the popup
     M.stack = [top, g]; M.page = 0; M.zoom = null; M.param = null; register(g);
     if (pop) UI.toggleMenu(true); else UI.refresh();
   };
-  const barBtn = (icon, label, on, fn, title) => h('button', { class: on ? 'on' : '', title: title || label, onclick: e => { e.stopPropagation(); fn(); } }, h('span', { class: 'ic' }, icon), h('span', { class: 'lb' }, label));
+  const barBtn = (icon, label, on, fn, title, off) => h('button', { class: on ? 'on' : '', title: title || label, disabled: off ? true : null, onclick: e => { e.stopPropagation(); fn(); } }, h('span', { class: 'ic' }, icon), h('span', { class: 'lb' }, label));
   UI.bars = function () {
     const left = document.getElementById('leftbar'), bottom = document.getElementById('toolbar');
     if (left) {
-      const top = current(), pop = container().id === 'menuPop', open = !pop || !document.getElementById('menuPop').classList.contains('hidden');
+      current(); const top = M.stack[0], pop = container().id === 'menuPop', open = !pop || !document.getElementById('menuPop').classList.contains('hidden');
       fill(left,
         pop ? barBtn('☰', _t('메뉴'), open && M.stack.length === 1, () => { M.stack = [top]; M.param = null; M.zoom = null; UI.toggleMenu(); }) : null,
-        pop ? h('div', { class: 'sep' }) : null,
+        barBtn('◀', _t('뒤로'), false, () => UI.back(), _t('이전 메뉴로 돌아가기'), !UI.canBack()),
+        h('div', { class: 'sep' }),
         itemsOf(top).filter(x => x.kind === 'sub').map(g => barBtn(g.icon || '•', g.label, open && M.stack[1] && M.stack[1].id === g.id, () => UI.openGroup(g.id))));
     }
     if (bottom) {
@@ -337,7 +361,7 @@
         barBtn('✎', _t('그리기'), S.tool === 'draw' && !S.pick, t('draw')),
         barBtn('⌫', _t('지우개'), S.tool === 'erase' && !S.pick, t('erase')),
         advas() ? barBtn('🖌', _t('advas 브러시'), S.tool === 'brush' && !S.pick, t('brush')) : null,
-        barBtn('👁', _t('segObj 열기'), S.tool === 'open' && !S.pick, t('open')),
+        barBtn('👁', _t('segObj 열기'), !!st().objMode, () => Tools.set('open'), _t('segObj 인터랙티브 모드 켜기/끄기')),
         barBtn('👻', _t('가상 세그먼트'), !!st().virtualMode, () => { st().virtualMode = !st().virtualMode; App.save(); UI.refresh(); toast(st().virtualMode ? _t('가상 세그먼트로 그립니다') : _t('일반 세그먼트로 그립니다')); }, _t('가상 세그먼트로 그리기 켜기/끄기')));
     }
   };
@@ -362,7 +386,7 @@
     const t = document.getElementById('title'); if (!t || !S.info) return;
     const c = App.canvasInfo(), i = S.info.instance;
     const ex = S.explorer ? ` · ⏱ ${S.explorer.world === 'virtual' ? _t('가상') : ''} ${S.explorer.n}/${App.world(S.explorer.world).length}` : '';
-    t.replaceChildren(h('b', null, c ? c.name : '—'), ` · ${i.name}${i.id !== i.name ? ' (' + i.id + ')' : ''} · ${App.variant()} · rev ${S.rev}${S.stale ? ' · ' + _t('플립 필요') : ''}${S.vp ? ' · 🔍' : ''}${ex}`);
+    t.replaceChildren(h('b', null, c ? c.name : '—'), ` · ${i.name}${i.id !== i.name ? ' (' + i.id + ')' : ''} · ${App.variant()} · rev ${S.rev}${S.stale ? ' · ' + _t('플립 필요') : ''}${S.vp ? ' · 🔍' : ''}${st().objMode ? ' · 👁' : ''}${ex}`);
     const n = App.dirtyCount(), d = document.getElementById('dirty');
     d.textContent = n; d.classList.toggle('hidden', !n);
   };

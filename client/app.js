@@ -5,7 +5,7 @@
   const DEFAULTS = {
     variant: null, storage: 'cache', theme: 'Terracotta', dark: false, editorTheme: 'sboard',
     brush: { rOut: 3, rIn: 0, color: '#1b1b1b' }, eraser: { rOut: 14, rIn: 0 }, modify: { rErase: 10, rDraw: 3 }, lineR: 3,
-    autoClearLines: true, dyn: { enabled: true, defaultOn: true, small: 48 }, selectAddShown: false, virtualMode: false,
+    autoClearLines: true, dyn: { enabled: true, defaultOn: true, small: 48 }, selectAddShown: false, virtualMode: false, objMode: false,
     angle: 60, angleUnit: 'deg', text: { size: 32, color: '#1b1b1b' },
     advas: { kind: 'flat', r: 6, color: '#1b1b1b', colors: '#e03131,#f08c00,#2f9e44,#1971c2,#7048e8', slope: 1, shuffle: false, rFn: 'r', pick: 'median', scribeGrow: 1, scribeShrink: 1 },
     calc: { expr: 'sin(x)', xr: [-10, 10], integ: false, ab: [0, 3.14159], w: 480, h: 320, angle: 'rad' },
@@ -14,7 +14,7 @@
   const S = SB.S = {
     settings: JSON.parse(JSON.stringify(DEFAULTS)), info: null, canvases: [], cid: null,
     doc: null, vdoc: null, vdocs: {}, rev: 0, actions: [], syncJSON: null, shown: null,
-    tool: 'draw', sel: [], selWorld: 'main', selVisible: false, premerge: { main: {}, virtual: {} },
+    tool: 'draw', sel: [], selWorld: 'main', selVisible: false, objSel: null, premerge: { main: {}, virtual: {} },
     lineSrc: [], lineDst: [], contPts: [], shapePts: [], shapeKind: 'circle', pick: null,
     vp: null, explorer: null, traces: [], geom: false, live: null, ended: false,
   };
@@ -158,6 +158,20 @@
     return null;
   };
 
+  /** the topmost object segment (segObj, plc, virtual segObj or attachment) at (x, y), or null: the segObj
+      interactive mode only looks at these */
+  App.hitObj = function (x, y) {
+    for (const w of ['virtual', 'main']) {
+      const st = w === 'virtual' ? (S.vdoc && S.vdoc.state()) : App.state(w); if (!st) continue;
+      const ids = H.displayOrder(st, (id, g) => R.isTop(g));
+      for (let i = ids.length - 1; i >= 0; i--) { const g = st.segs[ids[i]]; if (g && g.k === 'o' && x >= g.x && y >= g.y && x < g.x + g.w && y < g.y + g.h) return ids[i]; }
+    }
+    return null;
+  };
+  /** the segObj picked in the interactive mode (its own selection, apart from the segment selection) */
+  App.objSelect = function (id) { S.objSel = id || null; App.render(); if (SB.UI) SB.UI.refresh(); };
+  App.objSelected = function () { const id = S.objSel, w = id && App.worldOf(id); if (id && !w) S.objSel = null; return w ? id : null; };
+
   /* ---------------- erase / modify ---------------- */
   const meets = (g, x, y, w, h) => g.x < x + w && g.x + g.w > x && g.y < y + h && g.y + g.h > y;
   /** new segment holding the eraser mask, subtracted from every raster segment it meets (a copy per extra target) */
@@ -284,7 +298,7 @@
       if (!ok || !await App.commit(true)) return;
     }
     if (S.vdoc && S.cid) S.vdocs[S.cid] = S.vdoc;
-    S.cid = cid; S.sel = []; S.premerge = { main: {}, virtual: {} }; S.explorer = null; S.vp = null;
+    S.cid = cid; S.sel = []; S.objSel = null; S.premerge = { main: {}, virtual: {} }; S.explorer = null; S.vp = null;
     S.vdoc = S.vdocs[cid] || new H.Canvas({ id: 'v-' + cid, name: 'virtual' }, R.sources);
     S.vdocs[cid] = S.vdoc;
     const pend = S.savedPending; S.savedPending = null;
@@ -381,6 +395,8 @@
     if (S.pick) S.pick.pts.forEach((p, i) => dot(g, p, point, 5 * u, String(i + 1)));
     // selection (only when it was made visible) and, in synced mode after a flip, every segment's geometry
     const boxes = [];
+    const os = App.objSelected && App.objSelected(), og = os && App.state(App.worldOf(os)).segs[os];
+    if (og) boxes.push([og, acc, 3]);
     if (S.selVisible) for (const id of S.sel) { const w = App.worldOf(id); const gg = w && App.state(w).segs[id]; if (gg) boxes.push([gg, acc, id === S.sel[0] ? 2.5 : 1.5]); }
     if (S.geom && (mode === 'synced' || mode === 'integrated')) for (const id of (S.shown || st).order) { const gg = (S.shown || st).segs[id]; boxes.push([gg, point, 1]); }
     for (const [gg, color, lw] of boxes) { g.setLineDash([6 * u, 4 * u]); g.strokeStyle = color; g.lineWidth = lw * u; g.strokeRect(gg.x, gg.y, gg.w, gg.h); }

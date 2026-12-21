@@ -127,4 +127,14 @@ test('display order: segObj segments always on top, their own order kept; ORD st
   assert.deepStrictEqual(H.displayOrder(c.state(), top), ['r', 'o2', 'o1']);
 });
 
+test('deflateRuns makes a valid zlib stream (runs as matches), so the pad can write a PNG without a deflate', () => {
+  const zlib = require('zlib'), R = require('../shared/raster.js');
+  const cases = [new Uint8Array(0), Uint8Array.from([1, 2, 3]), new Uint8Array(100000).fill(255), Uint8Array.from({ length: 70000 }, (_, i) => (i * 7) % 251), Uint8Array.from({ length: 5000 }, (_, i) => i % 300 < 150 ? 9 : i & 255)];
+  for (const u of cases) assert.ok(Buffer.from(zlib.inflateSync(Buffer.from(R.deflateRuns(u)))).equals(Buffer.from(u)), 'round trip ' + u.length);
+  assert.ok(R.deflateRuns(new Uint8Array(100000).fill(255)).length < 1000, 'a flat run stays small');
+  const png = R.encodePNG(R.filled(256, 256, [255, 255, 255, 255])); // no deflate given: deflateRuns
+  assert.deepStrictEqual(Array.from(png.slice(0, 8)), [137, 80, 78, 71, 13, 10, 26, 10]);
+  assert.ok(png.length < 4096, 'a blank 256×256 image is small: ' + png.length);
+});
+
 run(__filename);

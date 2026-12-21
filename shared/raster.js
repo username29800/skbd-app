@@ -177,6 +177,33 @@
     for (let i = 0; i < u8.length; i++) c = CRC[(c ^ u8[i]) & 255] ^ (c >>> 8);
     return (c ^ 0xffffffff) >>> 0;
   }
+  /* a small zlib stream for encodePNG where no deflate is at hand (the browser pad): one fixed-Huffman block whose only
+     matches are runs (distance 1). Flat pictures, like a new blank image segObj, come out a few kilobytes. */
+  const LEN_BASE = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258];
+  const LEN_EXTRA = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0];
+  function deflateRuns(u8) {
+    const out = [0x78, 0x01]; let acc = 0, nb = 0;
+    const bits = (v, n) => { for (let i = 0; i < n; i++) { acc |= ((v >> i) & 1) << nb; if (++nb === 8) { out.push(acc); acc = 0; nb = 0; } } };
+    const huff = (code, len) => { for (let i = len - 1; i >= 0; i--) bits((code >> i) & 1, 1); };
+    const sym = v => { if (v < 144) huff(0x30 + v, 8); else if (v < 256) huff(0x190 + v - 144, 9); else if (v < 280) huff(v - 256, 7); else huff(0xc0 + v - 280, 8); };
+    bits(1, 1); bits(1, 2); // the last block, fixed Huffman codes
+    const n = u8.length;
+    for (let i = 0; i < n;) {
+      if (i > 0 && u8[i] === u8[i - 1]) {
+        let L = 0; while (L < 258 && i + L < n && u8[i + L] === u8[i - 1]) L++;
+        if (L >= 3) {
+          let k = LEN_BASE.length - 1; while (LEN_BASE[k] > L) k--;
+          sym(257 + k); bits(L - LEN_BASE[k], LEN_EXTRA[k]); huff(0, 5); // distance 1: code 0, no extra bits
+          i += L; continue;
+        }
+      }
+      sym(u8[i++]);
+    }
+    sym(256); if (nb) out.push(acc);
+    let a = 1, b = 0; for (let i = 0; i < n; i++) { a = (a + u8[i]) % 65521; b = (b + a) % 65521; }
+    out.push(b >>> 8 & 255, b & 255, a >>> 8 & 255, a & 255);
+    return Uint8Array.from(out);
+  }
   function encodePNG(r, deflateSync) {
     const raw = new Uint8Array((r.w * 4 + 1) * r.h);
     for (let y = 0; y < r.h; y++) { raw[y * (r.w * 4 + 1)] = 0; raw.set(r.data.subarray(y * r.w * 4, (y + 1) * r.w * 4), y * (r.w * 4 + 1) + 1); }
@@ -191,11 +218,11 @@
     };
     const ihdr = new Uint8Array(13), dv = new DataView(ihdr.buffer);
     dv.setUint32(0, r.w); dv.setUint32(4, r.h); ihdr[8] = 8; ihdr[9] = 6;
-    chunk('IHDR', ihdr); chunk('IDAT', new Uint8Array(deflateSync(raw))); chunk('IEND', new Uint8Array(0));
+    chunk('IHDR', ihdr); chunk('IDAT', new Uint8Array((deflateSync || deflateRuns)(raw))); chunk('IEND', new Uint8Array(0));
     const total = 8 + chunks.reduce((n, c) => n + c.length, 0), out = new Uint8Array(total);
     out.set([137, 80, 78, 71, 13, 10, 26, 10]);
     let o = 8; for (const c of chunks) { out.set(c, o); o += c.length; }
     return out;
   }
-  return { blank, resize, over, merge, subtract, capture, filled, isEmpty, strokeRaster, samplePath, strokeWeights, softStroke, scribeRadius, compose, encodePNG, crc32 };
+  return { blank, resize, over, merge, subtract, capture, filled, isEmpty, strokeRaster, samplePath, strokeWeights, softStroke, scribeRadius, compose, encodePNG, deflateRuns, crc32 };
 });
