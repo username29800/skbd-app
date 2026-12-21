@@ -187,12 +187,25 @@
   /* ---------------- pointer input ---------------- */
   let stroke = null, pressT = null;
   function overlay() { return document.getElementById('ov'); }
-  function clearOverlay() { const o = overlay(); o.getContext('2d').clearRect(0, 0, o.width, o.height); }
+  /* The temporary stroke layer (the overlay canvas). It is cleared in screen pixels, whatever transform the last preview
+     left on it: cleared under the canvas transform, a zoomed-out large canvas (scale < 1) only had its top-left part
+     cleared, and a stroke beyond that part stayed behind as an afterimage. */
+  function clearOverlay() { const o = overlay(), g = o.getContext('2d'); g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, o.width, o.height); }
+  Tools.clearPreview = clearOverlay;
+  /* the preview is drawn at most once a frame (a pen can send hundreds of moves a second), and kept to the canvas,
+     where the ink goes */
+  let previewFrame = 0;
+  function schedulePreview() { if (previewFrame) return; previewFrame = requestAnimationFrame(() => { previewFrame = 0; livePreview(); }); }
   function livePreview() {
     const o = overlay(), g = o.getContext('2d'), mode = App.variant();
-    g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, o.width, o.height);
+    clearOverlay();
     if (!stroke || mode === 'dedicated' || mode === 'synced') return;
+    g.save();
+    try { previewStroke(g, mode); } finally { g.restore(); }
+  }
+  function previewStroke(g, mode) {
     App.setTransform(g); g.lineCap = 'round'; g.lineJoin = 'round';
+    const reg = App.region(); g.beginPath(); g.rect(reg.x, reg.y, reg.w, reg.h); g.clip();
     const pts = stroke.pts, t = stroke.tool, st = S.settings;
     if (mode === 'local-cached') { g.strokeStyle = g.fillStyle = '#333'; App.drawTrace(g, { r: stroke.r, pts }); return; }
     if (t === 'erase' || t === 'modify') {
@@ -265,7 +278,7 @@
       if (!stroke) return;
       const evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
       for (const ev of evs) { const p = App.toCanvas(ev.clientX, ev.clientY); stroke.pts.push([p[0], p[1], performance.now() - stroke.t0]); }
-      livePreview();
+      schedulePreview();
     });
     const up = e => {
       stopLong();
