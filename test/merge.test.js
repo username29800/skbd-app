@@ -72,18 +72,20 @@ test('before its pixels are stored, a merge keeps its inputs (the recipe on disk
   assert.ok(same(again.sources.get(did), pixels));
 });
 
-test('merges from before (only recipes on disk) are stored as pixels once at start, then their inputs can go', async () => {
+test('transforms from before (only recipes on disk) are stored as pixels once at start, then their inputs can go', async () => {
   const { dir, store, c } = fresh();
-  store.deriver.enqueue = () => {}; // the old behaviour: a recipe only
-  const { ins, did, pixels } = mergeTwo(store, c);
+  store.deriver.enqueue = () => {}; // the old behaviour: recipes only
+  const { ins, did } = mergeTwo(store, c);
+  c.append('a+RSZ:40,40', onStep(store)); // a resize of the merge: a recipe on a recipe
+  const rid = c.state().segs.a.src, resized = store.sources.get(rid);
   fill(store, c);
-  const again = new Store(dir); // start: the old recipe is stored as pixels
+  const again = new Store(dir); // start: the old recipes are stored as pixels
   await again.deriver.idle();
-  assert.ok(files(again).includes(did) && !files(again).includes(did + '.recipe'));
-  assert.strictEqual(again.gc(), 2);
-  for (const id of ins) assert.ok(!files(again).includes(id));
+  for (const id of [did, rid]) assert.ok(files(again).includes(id) && !files(again).includes(id + '.recipe'));
+  assert.strictEqual(again.gc(), 3, 'the two merge inputs, and the merge itself (only the resize is in the state)');
+  for (const id of ins.concat(did)) assert.ok(!files(again).includes(id));
   const third = new Store(dir, { deriveSync: true });
-  assert.ok(same(third.sources.get(did), pixels));
+  assert.ok(same(third.sources.get(rid), resized));
   again.deriver.close();
 });
 

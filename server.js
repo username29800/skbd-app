@@ -67,7 +67,11 @@ function createApp(o) {
     store.saveCanvas(c);
     store.writeTemp(c, H.snapshot(c));
     feed.emit('final', { canvas: id, rev: c.rev });
+    // after a compaction: the source GC, once the canvas is on disk (the other canvases are written first too, so no
+    // file on disk ever names a source the GC removed)
+    if (gcAfterFinal.delete(id)) setImmediate(() => { try { finalizer.flushAll(); store.gc(); } catch (e) { /* the next compaction, or by hand */ } });
   });
+  const gcAfterFinal = new Set();
   const htmlFile = o.htmlFile || path.join(__dirname, 'public', 'index.html');
   const themesFile = store.p('themes.json');
 
@@ -163,7 +167,9 @@ function createApp(o) {
     const trial = H.Canvas.fromJSON(c.toJSON(), store.sources);
     const run = (cv, onStep) => actions.map(a => typeof a === 'string' ? cv.append(a, onStep) : (cv.setCursor(+a.cursor), null)).filter(Boolean);
     try { run(trial); } catch (e) { q.advance(); throw new HttpError(e.code === 'canvas-full' ? 409 : 400, e.message, e.code || 'invalid'); }
+    const compactions = c.compressCount;
     const lines = run(c, (n, cv, parts) => store.compactStep(n, cv, parts));
+    if (c.compressCount !== compactions) gcAfterFinal.add(c.id); // sources whose every reference the compaction dropped go
     c.rev++; c.status = H.STATUS.COMMITTED;
     q.advance(); // the next approval becomes current
     store.writeTemp(c, H.snapshot(c));

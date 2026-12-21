@@ -1,14 +1,15 @@
 'use strict';
 /*
- * The merge operation makes a new segment source: the output end stores a merge's pixels as a source of its own.
+ * The segment transforms (merge / subtract / resize / capture: MRG, SUB, RSZ, CAP) make a new segment source: the output
+ * end stores each result's pixels as a source of its own.
  *
- * A merge (MRG) is first known as a recipe ("d" id = hash of the recipe, the same id the pads compute), which keeps its
- * input sources alive. The Deriver then computes its pixels off the request path, in a worker thread (a big merge does
- * not stall the server), writes them to data/sources/<id> and drops the recipe. From then on the merged segment needs
- * none of its inputs: they stay only while a history entry still reaches them, and once compaction drops those entries
- * (outside the latest 32 changes) the source GC removes them.
+ * A result is first known as a recipe ("d" id = hash of the recipe, the same id the pads compute), which keeps its input
+ * sources alive. The Deriver then computes its pixels off the request path, in a worker thread (a big transform does
+ * not stall the server), writes them to data/sources/<id> and drops the recipe. From then on the result needs none of
+ * its inputs: they stay only while a history entry still reaches them, and once compaction drops those entries
+ * (outside the latest 32 changes) the source GC that runs after the compaction removes them.
  *
- * At start every MRG recipe still on disk (data from before this change) is stored the same way, once.
+ * At start every recipe still on disk (data from before this change) is stored the same way, once.
  * The history line format and the pads are unchanged.
  */
 const fs = require('fs');
@@ -42,13 +43,13 @@ class Deriver {
     this.queued.add(id); this.queue.push(id);
     if (!this.busy) setImmediate(() => this.next());
   }
-  /** every MRG recipe on disk (from before: merges were only recipes) is stored as pixels once */
+  /** every recipe on disk (from before: transform results were only recipes) is stored as pixels once */
   startup() {
     let n = 0;
     for (const f of fs.readdirSync(this.dir())) {
       if (!f.endsWith('.recipe')) continue;
       const id = f.slice(0, -7), r = this.store.sources.recipeOf(id);
-      if (r && r.k === 'MRG') { this.enqueue(id); n++; }
+      if (r) { this.enqueue(id); n++; }
     }
     return n;
   }

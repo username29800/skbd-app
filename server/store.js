@@ -8,8 +8,8 @@
  *   data/canvases/<canvas>/g<gen>/history.jsonl  history buffer
  *   data/canvases/<canvas>/temp.json           the temp buffer: snapshot metadata of the committed state (segments, last
  *                                              op, status code) — written at every commit, before the final apply
- *   data/sources/<id>                          segment source buffer: source text (codec.js), or <id>.recipe (derived; a
- *                                              merge's recipe until its pixels are stored as <id>: server/derive.js)
+ *   data/sources/<id>                          segment source buffer: source text (codec.js), or <id>.recipe (a transform's
+ *                                              result, MRG/SUB/RSZ/CAP, until its pixels are stored as <id>: server/derive.js)
  *   data/cred/ ...                             passwords and roles (instances.js)
  *   data/snippets/<store>/<name>.json          snippets ("_public": the public store, also the normal mode's store)
  *   data/vobj/<canvas>/<id>                    virtual segObj files (no versioning)
@@ -48,14 +48,14 @@ class Store {
         return r ? { recipe: r } : undefined;
       },
       onAdd: (id, text) => { const f = path.join(srcDir, id); if (!fs.existsSync(f)) atomicWrite(f, text); },
-      onRecipe: (id, r) => { const f = path.join(srcDir, id + '.recipe'); if (!fs.existsSync(f)) writeJSON(f, r); if (r.k === 'MRG') this.deriver.enqueue(id); },
+      onRecipe: (id, r) => { const f = path.join(srcDir, id + '.recipe'); if (!fs.existsSync(f)) writeJSON(f, r); this.deriver.enqueue(id); },
       stored: id => SAFE_ID.test(id) && fs.existsSync(path.join(srcDir, id)),
     });
     this.canvases = new Map();
     for (const id of fs.readdirSync(path.join(dir, 'canvases'))) {
       try { const c = this.loadCanvas(id); if (c) this.canvases.set(id, c); } catch (e) { console.error('canvas ' + id + ' not loaded:', e.message); }
     }
-    this.deriver.startup(); // merges from before were only recipes: store their pixels once
+    this.deriver.startup(); // transforms from before were only recipes: store their pixels once
   }
   p(...parts) { return path.join(this.dir, ...parts); }
   loadCanvas(id) {

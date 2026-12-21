@@ -27,12 +27,15 @@
  *
  * State (the segment reference buffer): { w, h, segs: { id: { src, x, y, w, h, k? } }, order: [id...] bottom first, last }
  *   k: 'o' for object segments (segObj / attachment), whose source is not a raster
- * Sources (the segment source buffer, shared by every canvas of one end): immutable, by id. MRG, SUB, CAP and RSZ make
- * a new source ("d" id, named after its recipe). The output end stores its pixels as a source of its own (server/derive.js,
- * off the request path), and from then on it needs none of its inputs: the sources a merge took in stay only while a
- * history entry (a state within the timeline) still reaches them. When compaction drops the entries outside the latest
- * KEEP (32) changes, those inputs are reached by nothing and the source GC removes them. Until its pixels are stored,
- * a derived source is a recipe that keeps its inputs alive (the pads compute recipes themselves).
+ * The segment reference buffer (the state) holds every segment of the current state; the segment source buffer holds
+ * every source some reference reaches. The transforms (merge / subtract / resize / capture: MRG, SUB, RSZ, CAP) make a
+ * new source ("d" id, named after its recipe); MRG and SUB copy the references of their argument segments into the
+ * history line and delete them from the state. The output end stores a new source's pixels as a source of its own
+ * (server/derive.js, off the request path), and from then on it needs none of its inputs: the sources the transform took
+ * in are reached only by history entries (states within the timeline). When compaction drops the entries outside the
+ * latest KEEP (32) changes, a source no reference reaches any more is isolated, and the source GC that runs after the
+ * compaction removes it (or the source GC by hand). Until its pixels are stored, a new source is a recipe that keeps its
+ * inputs alive (the pads compute recipes themselves).
  */
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory(require('./codec.js'), require('./raster.js'));
