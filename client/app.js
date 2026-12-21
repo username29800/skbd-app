@@ -26,6 +26,8 @@
   App.caps = () => (S.info && S.info.instance.caps) || [];
   App.can = c => App.caps().includes(c);
   App.canvasInfo = () => S.canvases.find(c => c.id === S.cid) || null;
+  /** advas canvases: their background colour; every other canvas is white */
+  App.background = () => (S.doc ? S.doc.background() : '#ffffff');
 
   /* ---------------- local client data (the data storage model) ---------------- */
   const key = () => 'sb:' + SB.Net.inst;
@@ -328,7 +330,7 @@
     const g = c.getContext('2d'), v = computeView(), r = region(), st = S.doc.state();
     g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, c.width, c.height);
     App.setTransform(g);
-    g.fillStyle = css('--paper') || '#fff'; g.fillRect(r.x, r.y, r.w, r.h);
+    g.fillStyle = App.background(); g.fillRect(r.x, r.y, r.w, r.h);
     g.save(); g.beginPath(); g.rect(r.x, r.y, r.w, r.h); g.clip();
     const mode = variant();
     if (S.explorer) {

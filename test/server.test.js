@@ -132,6 +132,20 @@ test('session mode: role build masking, hierarchy, snippet stores', async () => 
   } finally { await app.close(); }
 });
 
+test('advas background colour: set, changed, refused on other canvases', async () => {
+  const { app, call } = await boot();
+  try {
+    assert.strictEqual((await call('POST', '/api/canvases', { kind: 'canvas', bg: '#000000' })).body.code, 'bg');
+    const a = (await call('POST', '/api/canvases', { kind: 'advas', bg: '#223344' })).body;
+    assert.strictEqual(a.bg, '#223344');
+    assert.strictEqual((await call('POST', `/api/canvases/${a.id}/bg`, { bg: 'lavender' })).body.bg, 'lavender');
+    assert.strictEqual((await call('POST', `/api/canvases/${a.id}/bg`, { bg: 'url(evil)' })).status, 400);
+    const plain = (await call('GET', '/api/hello')).body.rootCanvas;
+    assert.strictEqual((await call('POST', `/api/canvases/${plain}/bg`, { bg: '#000' })).body.code, 'bg');
+    assert.strictEqual(app.store.loadCanvas(a.id).background(), 'lavender'); // kept on disk
+  } finally { await app.close(); }
+});
+
 test('flip event reaches the long poll', async () => {
   const { app, call } = await boot();
   try {

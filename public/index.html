@@ -436,6 +436,8 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
   const COMPACT_STEPS = ['-', 'backup-created', 'recent-history-saved', 'base-snapshot-saved', 'history-created', 'reference-moved', 'old-buffers-deleted'];
   const OPS = ['NEW', 'DEL', 'RSZ', 'POS', 'DUP', 'MRG', 'SUB', 'CAP', 'ORD', 'CSZ'];
   const SEG_RE = /^[A-Za-z0-9_.-]{1,64}$/;
+  /** an HTML colour: #rgb[a] / #rrggbb[aa], a colour name, rgb[a]() or hsl[a]() */
+  const COLOR_RE = /^(?:#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})|[a-z]{3,30}|(?:rgba?|hsla?)\([0-9.,%\s/deg+-]{1,60}\))$/i;
 
   class SBError extends Error { constructor(msg, code) { super(msg); this.code = code || 'invalid'; } }
   const bad = (m, code) => { throw new SBError(m, code); };
@@ -616,6 +618,7 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
       this.name = meta.name || this.id;
       this.kind = meta.kind === 'advas' ? 'advas' : 'canvas';
       this.segObj = meta.segObj || null;
+      this.bg = this.kind === 'advas' && meta.bg ? String(meta.bg) : null; // background colour: advas only (others white)
       this.created = meta.created || Date.now();
       this.migratedFrom = meta.migratedFrom || null;
       this.compressCount = 0;
@@ -689,7 +692,7 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
     }
     /** continue in a new canvas: the current state compacted into the new canvas's backup, compaction count 0 */
     migrate(meta, onStep) {
-      const nc = new Canvas(Object.assign({ name: this.name, kind: this.kind, segObj: this.segObj, migratedFrom: this.id }, meta), this.sources);
+      const nc = new Canvas(Object.assign({ name: this.name, kind: this.kind, segObj: this.segObj, bg: this.bg, migratedFrom: this.id }, meta), this.sources);
       const step = n => { nc.status = STATUS.COMPACT + n; if (onStep) onStep(n, nc); };
       step(0);                                              // new canvas created
       nc.backup = []; step(1);                              // new backup buffer
@@ -714,7 +717,9 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
       }
       return live;
     }
-    meta() { return { id: this.id, name: this.name, kind: this.kind, segObj: this.segObj, created: this.created, migratedFrom: this.migratedFrom }; }
+    meta() { return { id: this.id, name: this.name, kind: this.kind, segObj: this.segObj, bg: this.bg, created: this.created, migratedFrom: this.migratedFrom }; }
+    /** the canvas background: an HTML colour on advas canvases, always white on the others */
+    background() { return this.kind === 'advas' && this.bg ? this.bg : '#ffffff'; }
     toJSON() {
       return Object.assign(this.meta(), { compressCount: this.compressCount, base: this.base, backup: this.backup, history: this.history, cursor: this.cursor, rev: this.rev, status: this.status });
     }
@@ -734,7 +739,7 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
   }
   const newSegId = () => 's' + Date.now().toString(36) + Math.floor(Math.random() * 46656).toString(36).padStart(3, '0');
 
-  return { LIMITS, STATUS, COMPACT_STEPS, OPS, SEG_RE, SBError, parseLine, formatLine, stripId, Sources, recipeInputs, apply, cloneState, emptyState, Canvas, snapshot, newSegId };
+  return { COLOR_RE, LIMITS, STATUS, COMPACT_STEPS, OPS, SEG_RE, SBError, parseLine, formatLine, stripId, Sources, recipeInputs, apply, cloneState, emptyState, Canvas, snapshot, newSegId };
 });
 
 </script>
@@ -2671,6 +2676,8 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
   App.caps = () => (S.info && S.info.instance.caps) || [];
   App.can = c => App.caps().includes(c);
   App.canvasInfo = () => S.canvases.find(c => c.id === S.cid) || null;
+  /** advas canvases: their background colour; every other canvas is white */
+  App.background = () => (S.doc ? S.doc.background() : '#ffffff');
 
   /* ---------------- local client data (the data storage model) ---------------- */
   const key = () => 'sb:' + SB.Net.inst;
@@ -2973,7 +2980,7 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
     const g = c.getContext('2d'), v = computeView(), r = region(), st = S.doc.state();
     g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, c.width, c.height);
     App.setTransform(g);
-    g.fillStyle = css('--paper') || '#fff'; g.fillRect(r.x, r.y, r.w, r.h);
+    g.fillStyle = App.background(); g.fillRect(r.x, r.y, r.w, r.h);
     g.save(); g.beginPath(); g.rect(r.x, r.y, r.w, r.h); g.clip();
     const mode = variant();
     if (S.explorer) {
@@ -3202,7 +3209,7 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
         const rE = Math.max(st.modify.rErase, st.modify.rDraw);
         const e = Tools.strokeRaster([pts], rE, 0, '#000'); App.erase(e.r, e.x, e.y);
         const d = Tools.strokeRaster([pts], st.modify.rDraw, 0, st.brush.color); App.newInk(d.r, d.x, d.y);
-      } else if (s.tool === 'brush') { const r = Tools.advasRaster(s.pts, st.advas, getComputedStyle(document.documentElement).getPropertyValue('--paper').trim() || '#fff'); App.newInk(r.r, r.x, r.y); }
+      } else if (s.tool === 'brush') { const r = Tools.advasRaster(s.pts, st.advas, App.background()); App.newInk(r.r, r.x, r.y); }
     } catch (e) { toast(e.message); }
   }
   function tap(p) {
@@ -3339,6 +3346,7 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
           chg('canvasNew', 'create canvas', '＋', _t('새 캔버스를 만듭니다 (이름 지정 또는 랜덤 이름)'), () => F().createCanvas('canvas')),
           chg('advasNew', _t('advas 캔버스 만들기'), '🖌', _t('고급 브러시를 쓰는 advas 캔버스를 만듭니다'), () => F().createCanvas('advas')),
           chg('canvasRename', 'rename canvas', '✎', _t('현재 캔버스 이름을 바꿉니다'), () => F().renameCanvas()),
+          Object.assign(textp('canvasBg', _t('배경색 (advas)'), '🎨', () => (S.doc && S.doc.bg) || '#ffffff', v => { F().setBackground(v).catch(e => toast(e.message)); }, { color: true }), { when: advas }),
           sub('m-csize', 'resize canvas', '⤢', [
             num('cw', _t('너비'), '↔', () => F().csize().w, v => { F().csize().w = Math.max(1, Math.round(v)); }, { step: 10, min: 1, steps: [1, 10, 100] }),
             num('ch', _t('높이'), '↕', () => F().csize().h, v => { F().csize().h = Math.max(1, Math.round(v)); }, { step: 10, min: 1, steps: [1, 10, 100] }),
@@ -3507,7 +3515,7 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
       box.append(g);
     } else {
       box.append(h('button', { onclick: async () => { const v = await SB.dialog.askText(n.label, p.get() || ''); if (v != null) { p.set(v.trim()); UI.refresh(); } } }, _t('바꾸기')));
-      if (p.color) { const c = h('input', { type: 'color', value: /^#[0-9a-f]{6}$/i.test(p.get()) ? p.get() : '#000000' }); c.addEventListener('input', () => { p.set(c.value); big.textContent = c.value; }); box.append(c); }
+      if (p.color) { const c = h('input', { type: 'color', value: /^#[0-9a-f]{6}$/i.test(p.get()) ? p.get() : '#000000' }); c.addEventListener('change', () => { p.set(c.value); big.textContent = c.value; }); box.append(c); }
     }
     box.append(h('button', { onclick: back }, _t('◀ 돌아가기')));
     return box;
@@ -3633,11 +3641,15 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
     const w = h('input', { type: 'number', value: 1280, style: 'width:90px' }), hh = h('input', { type: 'number', value: 800, style: 'width:90px' });
     const so = h('input', { type: 'checkbox' }), lim = h('input', { type: 'number', value: 0, style: 'width:110px', title: 'bytes, 0 = no limit' });
     const rnd = h('button', { onclick: () => { name.value = root.SBNames.canvasName(); } }, _t('랜덤 이름'));
+    const bg = h('input', { value: '#ffffff', style: 'width:120px', placeholder: '#ffffff' }), bgPick = h('input', { type: 'color', value: '#ffffff' });
+    bgPick.addEventListener('input', () => { bg.value = bgPick.value; });
     const body = h('div', { style: 'display:flex;flex-direction:column;gap:8px' }, h('div', { class: 'row' }, name, rnd), SB.dialog.keyboard6(name),
+      kind === 'advas' ? h('div', { class: 'row' }, _t('배경색 (html 색상)'), bg, bgPick) : null,
       h('div', { class: 'row' }, _t('크기'), w, '×', hh), h('label', { class: 'row' }, so, _t('segObj 지원'), _t('용량 제한(바이트, 0=없음)'), lim));
     const ok = await D.openDialog(kind === 'advas' ? _t('advas 캔버스 만들기') : 'create canvas', body, [['취소', false], ['만들기', true, true]]);
     if (!ok) return;
-    const c = await Net.post('/canvases', { name: name.value.trim() || root.SBNames.canvasName(), w: +w.value, h: +hh.value, kind, segObj: so.checked ? { limit: +lim.value || 0 } : null });
+    if (kind === 'advas' && !F.isColor(bg.value.trim())) throw new Error(_t('html 색상이 아닙니다: {0}', bg.value));
+    const c = await Net.post('/canvases', { name: name.value.trim() || root.SBNames.canvasName(), w: +w.value, h: +hh.value, kind, bg: kind === 'advas' ? bg.value.trim() : undefined, segObj: so.checked ? { limit: +lim.value || 0 } : null });
     await App.refreshCanvases(); await App.openCanvas(c.id); toast(_t('캔버스를 만들었습니다: {0}', c.name));
   };
   F.renameCanvas = async function () {
@@ -3645,6 +3657,17 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
     const c = App.canvasInfo(), v = await D.askText('rename canvas', c.name);
     if (!v) return;
     await Net.post(`/canvases/${S.cid}/rename`, { name: v.trim() }); await App.refreshCanvases(); App.render();
+  };
+  F.isColor = v => H.COLOR_RE.test(v) && (!root.CSS || !CSS.supports || CSS.supports('color', v));
+  /** advas only: set or change the canvas background colour (an HTML colour) */
+  F.setBackground = async function (v) {
+    need('sys/canvas', 'background colour');
+    if (!App.canvasInfo() || App.canvasInfo().kind !== 'advas') throw new Error(_t('배경색은 advas 캔버스에서만 바꿀 수 있습니다. 일반 캔버스는 흰색입니다'));
+    v = String(v || '').trim();
+    if (v && !F.isColor(v)) throw new Error(_t('html 색상이 아닙니다: {0}', v));
+    await Net.post(`/canvases/${S.cid}/bg`, { bg: v });
+    S.doc.bg = v || null; if (S.syncJSON) S.syncJSON.bg = v || null;
+    await App.refreshCanvases(); App.render();
   };
   F.csize = () => { if (!S.csize || S.csize.cid !== S.cid) { const s = App.state(); S.csize = { cid: S.cid, w: s.w, h: s.h }; } return S.csize; };
   F.resizeCanvas = function () {
@@ -3915,8 +3938,8 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
   async function exportImage(fmt, name) {
     const stt = App.state(), vst = S.vdoc ? S.vdoc.state() : null;
     await R.ensure(stt.order.map(id => stt.segs[id].src));
-    const bg = getComputedStyle(document.documentElement).getPropertyValue('--paper').trim() || '#fff';
-    const c = R.compose(stt, vst, fmt === 'png' ? null : bg);
+    const bg = App.background();
+    const c = R.compose(stt, vst, bg);
     if (fmt === 'pdf') return download(name + '.pdf', Exchange.pdf(c, bg), 'application/pdf');
     const blob = await new Promise(res => c.toBlob(res, 'image/' + fmt, 0.92));
     if (!blob || (fmt === 'webp' && blob.type !== 'image/webp')) throw new Error(_t('이 브라우저는 {0} 형식으로 저장하지 못합니다', fmt));
@@ -4665,7 +4688,7 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
       const r = vp || { x: 0, y: 0, w: st.w, h: st.h }, s = Math.min(c.width / r.w, c.height / r.h);
       const g = c.getContext('2d'); g.setTransform(1, 0, 0, 1, 0, 0); g.fillStyle = '#000'; g.fillRect(0, 0, c.width, c.height);
       g.setTransform(s, 0, 0, s, (c.width - r.w * s) / 2 - r.x * s, (c.height - r.h * s) / 2 - r.y * s);
-      g.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--paper').trim() || '#fff'; g.fillRect(r.x, r.y, r.w, r.h);
+      g.fillStyle = doc.background(); g.fillRect(r.x, r.y, r.w, r.h);
       g.save(); g.beginPath(); g.rect(r.x, r.y, r.w, r.h); g.clip(); SB.Render.drawState(g, st, { scale: s }); g.restore();
       info.textContent = `${doc.name} · rev ${doc.rev}`;
     };
@@ -4682,6 +4705,7 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
       if (e.type === 'flip') flip(e.canvas, e.viewport === undefined ? vp : e.viewport);
       else if (e.type === 'settings') Net.get('/hello').then(r => { autoFlip = r.autoFlip; ctl(); }).catch(() => {});
       else if (e.type === 'reset') flip();
+      else if (e.type === 'canvases' && doc) Net.get('/canvases').then(r => { const c = r.canvases.find(x => x.id === cid); if (c && doc && (c.bg || null) !== doc.bg) { doc.bg = c.bg || null; draw(); } }).catch(() => {});
     });
   }
 

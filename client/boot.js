@@ -84,7 +84,7 @@
       const r = vp || { x: 0, y: 0, w: st.w, h: st.h }, s = Math.min(c.width / r.w, c.height / r.h);
       const g = c.getContext('2d'); g.setTransform(1, 0, 0, 1, 0, 0); g.fillStyle = '#000'; g.fillRect(0, 0, c.width, c.height);
       g.setTransform(s, 0, 0, s, (c.width - r.w * s) / 2 - r.x * s, (c.height - r.h * s) / 2 - r.y * s);
-      g.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--paper').trim() || '#fff'; g.fillRect(r.x, r.y, r.w, r.h);
+      g.fillStyle = doc.background(); g.fillRect(r.x, r.y, r.w, r.h);
       g.save(); g.beginPath(); g.rect(r.x, r.y, r.w, r.h); g.clip(); SB.Render.drawState(g, st, { scale: s }); g.restore();
       info.textContent = `${doc.name} · rev ${doc.rev}`;
     };
@@ -101,6 +101,7 @@
       if (e.type === 'flip') flip(e.canvas, e.viewport === undefined ? vp : e.viewport);
       else if (e.type === 'settings') Net.get('/hello').then(r => { autoFlip = r.autoFlip; ctl(); }).catch(() => {});
       else if (e.type === 'reset') flip();
+      else if (e.type === 'canvases' && doc) Net.get('/canvases').then(r => { const c = r.canvases.find(x => x.id === cid); if (c && doc && (c.bg || null) !== doc.bg) { doc.bg = c.bg || null; draw(); } }).catch(() => {});
     });
   }
 

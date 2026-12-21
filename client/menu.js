@@ -83,6 +83,7 @@
           chg('canvasNew', 'create canvas', '＋', _t('새 캔버스를 만듭니다 (이름 지정 또는 랜덤 이름)'), () => F().createCanvas('canvas')),
           chg('advasNew', _t('advas 캔버스 만들기'), '🖌', _t('고급 브러시를 쓰는 advas 캔버스를 만듭니다'), () => F().createCanvas('advas')),
           chg('canvasRename', 'rename canvas', '✎', _t('현재 캔버스 이름을 바꿉니다'), () => F().renameCanvas()),
+          Object.assign(textp('canvasBg', _t('배경색 (advas)'), '🎨', () => (S.doc && S.doc.bg) || '#ffffff', v => { F().setBackground(v).catch(e => toast(e.message)); }, { color: true }), { when: advas }),
           sub('m-csize', 'resize canvas', '⤢', [
             num('cw', _t('너비'), '↔', () => F().csize().w, v => { F().csize().w = Math.max(1, Math.round(v)); }, { step: 10, min: 1, steps: [1, 10, 100] }),
             num('ch', _t('높이'), '↕', () => F().csize().h, v => { F().csize().h = Math.max(1, Math.round(v)); }, { step: 10, min: 1, steps: [1, 10, 100] }),
@@ -251,7 +252,7 @@
       box.append(g);
     } else {
       box.append(h('button', { onclick: async () => { const v = await SB.dialog.askText(n.label, p.get() || ''); if (v != null) { p.set(v.trim()); UI.refresh(); } } }, _t('바꾸기')));
-      if (p.color) { const c = h('input', { type: 'color', value: /^#[0-9a-f]{6}$/i.test(p.get()) ? p.get() : '#000000' }); c.addEventListener('input', () => { p.set(c.value); big.textContent = c.value; }); box.append(c); }
+      if (p.color) { const c = h('input', { type: 'color', value: /^#[0-9a-f]{6}$/i.test(p.get()) ? p.get() : '#000000' }); c.addEventListener('change', () => { p.set(c.value); big.textContent = c.value; }); box.append(c); }
     }
     box.append(h('button', { onclick: back }, _t('◀ 돌아가기')));
     return box;

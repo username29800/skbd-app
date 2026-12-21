@@ -80,4 +80,13 @@ test('object segments refuse raster operations; derived ids agree across ends', 
   assert.strictEqual(d.state().segs.a.src, e.state().segs.a.src);
 });
 
+test('background colour: advas canvases keep theirs, every other canvas is white', () => {
+  const a = new H.Canvas({ kind: 'advas', bg: '#102030' }), n = new H.Canvas({ kind: 'canvas', bg: '#102030' });
+  assert.strictEqual(a.background(), '#102030'); assert.strictEqual(n.background(), '#ffffff'); assert.strictEqual(n.bg, null);
+  assert.strictEqual(H.Canvas.fromJSON(a.toJSON()).background(), '#102030');
+  assert.strictEqual(a.migrate({ id: 'x' }).background(), '#102030');
+  for (const ok of ['#fff', '#a1b2c3', '#a1b2c3cc', 'teal', 'rgb(10, 20, 30)', 'hsla(120deg 50% 50% / 0.5)']) assert.ok(H.COLOR_RE.test(ok), ok);
+  for (const bad of ['', 'url(x)', '#12', 'red;x', 'expression(1)']) assert.ok(!H.COLOR_RE.test(bad), bad);
+});
+
 run(__filename);
