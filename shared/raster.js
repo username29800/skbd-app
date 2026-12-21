@@ -1,0 +1,146 @@
+/*
+ * sboard raster operations (shared by the server and the pad). Pure JS on { t:'r', w, h, data: RGBA straight alpha },
+ * so both ends compute the same derived rasters from the same recipe (see history.js):
+ *
+ *   resize(r, w, h)                    top-left anchored; destructive on shrink, transparent where it grows
+ *   merge(box, parts)                  parts [{ r, x, y }] (canvas coords) composited bottom-first into the box
+ *   subtract(base, bx, by, cuts)       base keeps its box; its alpha is cut by every cut's alpha
+ *   capture(box, mask, parts)          parts composited in the box, then kept only where the mask has ink
+ *   filled(w, h, rgba)                 a fully filled raster (extract segment)
+ *   strokeRaster(polys, rOut, rIn, rgba)  di-radial stroke: pixels whose distance to the path is in [rIn, rOut]
+ *   compose(state, getRaster, bg)      the whole canvas (tests, server-side exports)
+ *   encodePNG(r, deflateSync)          RGBA PNG bytes
+ */
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) module.exports = factory();
+  else root.SBRaster = factory();
+})(typeof self !== 'undefined' ? self : this, function () {
+  'use strict';
+  const blank = (w, h) => ({ t: 'r', w: Math.max(0, w | 0), h: Math.max(0, h | 0), data: new Uint8ClampedArray(Math.max(0, w | 0) * Math.max(0, h | 0) * 4) });
+
+  function resize(r, w, h) {
+    const out = blank(w, h), cw = Math.min(w, r.w), ch = Math.min(h, r.h);
+    for (let y = 0; y < ch; y++) out.data.set(r.data.subarray(y * r.w * 4, (y * r.w + cw) * 4), y * w * 4);
+    return out;
+  }
+  /** source-over of src (at ox, oy in dst coords) onto dst, in place */
+  function over(dst, src, ox, oy) {
+    const x0 = Math.max(0, ox), y0 = Math.max(0, oy), x1 = Math.min(dst.w, ox + src.w), y1 = Math.min(dst.h, oy + src.h);
+    const D = dst.data, S = src.data;
+    for (let y = y0; y < y1; y++) {
+      let di = (y * dst.w + x0) * 4, si = ((y - oy) * src.w + (x0 - ox)) * 4;
+      for (let x = x0; x < x1; x++, di += 4, si += 4) {
+        const sa = S[si + 3];
+        if (!sa) continue;
+        if (sa === 255 || !D[di + 3]) { D[di] = S[si]; D[di + 1] = S[si + 1]; D[di + 2] = S[si + 2]; D[di + 3] = sa; continue; }
+        const a = sa / 255, b = D[di + 3] / 255 * (1 - a), oa = a + b;
+        D[di] = Math.round((S[si] * a + D[di] * b) / oa);
+        D[di + 1] = Math.round((S[si + 1] * a + D[di + 1] * b) / oa);
+        D[di + 2] = Math.round((S[si + 2] * a + D[di + 2] * b) / oa);
+        D[di + 3] = Math.round(oa * 255);
+      }
+    }
+    return dst;
+  }
+  function merge(box, parts) {
+    const out = blank(box.w, box.h);
+    for (const p of parts) over(out, p.r, p.x - box.x, p.y - box.y);
+    return out;
+  }
+  function subtract(base, bx, by, cuts) {
+    const out = { t: 'r', w: base.w, h: base.h, data: new Uint8ClampedArray(base.data) };
+    for (const c of cuts) {
+      const ox = c.x - bx, oy = c.y - by;
+      const x0 = Math.max(0, ox), y0 = Math.max(0, oy), x1 = Math.min(out.w, ox + c.r.w), y1 = Math.min(out.h, oy + c.r.h);
+      for (let y = y0; y < y1; y++) {
+        let di = (y * out.w + x0) * 4 + 3, si = ((y - oy) * c.r.w + (x0 - ox)) * 4 + 3;
+        for (let x = x0; x < x1; x++, di += 4, si += 4) {
+          const ca = c.r.data[si];
+          if (ca) out.data[di] = Math.round(out.data[di] * (255 - ca) / 255);
+        }
+      }
+    }
+    return out;
+  }
+  function capture(box, mask, parts) {
+    const out = merge(box, parts), ox = mask.x - box.x, oy = mask.y - box.y;
+    for (let y = 0; y < out.h; y++) for (let x = 0; x < out.w; x++) {
+      const i = (y * out.w + x) * 4 + 3, mx = x - ox, my = y - oy;
+      const ma = mx >= 0 && my >= 0 && mx < mask.r.w && my < mask.r.h ? mask.r.data[(my * mask.r.w + mx) * 4 + 3] : 0;
+      out.data[i] = Math.round(out.data[i] * ma / 255);
+    }
+    return out;
+  }
+  function filled(w, h, rgba) {
+    const r = blank(w, h), c = rgba || [0, 0, 0, 255];
+    for (let i = 0; i < r.data.length; i += 4) { r.data[i] = c[0]; r.data[i + 1] = c[1]; r.data[i + 2] = c[2]; r.data[i + 3] = c[3]; }
+    return r;
+  }
+  const isEmpty = r => { for (let i = 3; i < r.data.length; i += 4) if (r.data[i]) return false; return true; };
+
+  function segDist(px, py, ax, ay, bx, by) {
+    const dx = bx - ax, dy = by - ay, L = dx * dx + dy * dy;
+    let t = L ? ((px - ax) * dx + (py - ay) * dy) / L : 0;
+    t = t < 0 ? 0 : t > 1 ? 1 : t;
+    return Math.hypot(px - ax - t * dx, py - ay - t * dy);
+  }
+  /** -> { x, y, r } | null (the stroke's own box, canvas coords) */
+  function strokeRaster(polys, rOut, rIn, rgba) {
+    rOut = Math.max(0.5, +rOut || 0); rIn = Math.max(0, Math.min(+rIn || 0, rOut));
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const pl of polys) for (const p of pl) { x0 = Math.min(x0, p[0]); y0 = Math.min(y0, p[1]); x1 = Math.max(x1, p[0]); y1 = Math.max(y1, p[1]); }
+    if (!isFinite(x0)) return null;
+    const X = Math.floor(x0 - rOut - 1), Y = Math.floor(y0 - rOut - 1), W = Math.ceil(x1 + rOut + 1) - X, H = Math.ceil(y1 + rOut + 1) - Y;
+    const r = blank(W, H), c = rgba || [17, 17, 17, 255];
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const px = X + x + 0.5, py = Y + y + 0.5;
+      let d = Infinity;
+      for (const pl of polys) {
+        if (pl.length === 1) d = Math.min(d, Math.hypot(px - pl[0][0], py - pl[0][1]));
+        for (let i = 1; i < pl.length; i++) d = Math.min(d, segDist(px, py, pl[i - 1][0], pl[i - 1][1], pl[i][0], pl[i][1]));
+      }
+      let a = Math.min(1, Math.max(0, rOut + 0.5 - d));
+      if (rIn > 0) a = Math.min(a, Math.min(1, Math.max(0, d - rIn + 0.5)));
+      if (a > 0) { const i = (y * W + x) * 4; r.data[i] = c[0]; r.data[i + 1] = c[1]; r.data[i + 2] = c[2]; r.data[i + 3] = Math.round(a * c[3]); }
+    }
+    return { x: X, y: Y, r };
+  }
+  function compose(state, getRaster, bg) {
+    const out = bg ? filled(state.w, state.h, bg) : blank(state.w, state.h);
+    for (const id of state.order) {
+      const g = state.segs[id], r = getRaster(g.src);
+      if (r && r.t === 'r') over(out, r, g.x, g.y);
+    }
+    return out;
+  }
+
+  /* ---------------- PNG (RGBA 8-bit) ---------------- */
+  let CRC;
+  function crc32(u8) {
+    if (!CRC) { CRC = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; CRC[n] = c >>> 0; } }
+    let c = 0xffffffff;
+    for (let i = 0; i < u8.length; i++) c = CRC[(c ^ u8[i]) & 255] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  }
+  function encodePNG(r, deflateSync) {
+    const raw = new Uint8Array((r.w * 4 + 1) * r.h);
+    for (let y = 0; y < r.h; y++) { raw[y * (r.w * 4 + 1)] = 0; raw.set(r.data.subarray(y * r.w * 4, (y + 1) * r.w * 4), y * (r.w * 4 + 1) + 1); }
+    const chunks = [];
+    const chunk = (type, data) => {
+      const len = new Uint8Array(4), body = new Uint8Array(4 + data.length), crc = new Uint8Array(4);
+      new DataView(len.buffer).setUint32(0, data.length);
+      for (let i = 0; i < 4; i++) body[i] = type.charCodeAt(i);
+      body.set(data, 4);
+      new DataView(crc.buffer).setUint32(0, crc32(body));
+      chunks.push(len, body, crc);
+    };
+    const ihdr = new Uint8Array(13), dv = new DataView(ihdr.buffer);
+    dv.setUint32(0, r.w); dv.setUint32(4, r.h); ihdr[8] = 8; ihdr[9] = 6;
+    chunk('IHDR', ihdr); chunk('IDAT', new Uint8Array(deflateSync(raw))); chunk('IEND', new Uint8Array(0));
+    const total = 8 + chunks.reduce((n, c) => n + c.length, 0), out = new Uint8Array(total);
+    out.set([137, 80, 78, 71, 13, 10, 26, 10]);
+    let o = 8; for (const c of chunks) { out.set(c, o); o += c.length; }
+    return out;
+  }
+  return { blank, resize, over, merge, subtract, capture, filled, isEmpty, strokeRaster, compose, encodePNG, crc32 };
+});
