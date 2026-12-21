@@ -8,6 +8,7 @@
 <style>
 :root { --bg:#f4f1ea; --fg:#1d1d1f; --panel:#fffdf8; --panel2:#ece7dc; --line:#d6cfc0; --muted:#6b6457; --accent:#c2552d; --accent-hi:#d8714c; --accent-lo:#9c4021; --accent-fg:#fff; --point:#1f7a6d; --paper:#ffffff; --danger:#c0392b; }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); font: 15px/1.35 system-ui, -apple-system, "Segoe UI", "Noto Sans KR", sans-serif; overflow: hidden; touch-action: none; user-select: none; -webkit-user-select: none; }
 button { font: inherit; color: inherit; background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; cursor: pointer; }
 button:active, button.on { background: var(--accent); color: var(--accent-fg); border-color: var(--accent-lo); }
@@ -15,7 +16,7 @@ button.primary { background: var(--accent); color: var(--accent-fg); border-colo
 input, select, textarea { font: inherit; color: var(--fg); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 5px 7px; user-select: text; -webkit-user-select: text; }
 .hidden { display: none !important; }
 /* ---- greeter (gas2-mdl) ---- */
-#greeter { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; background: radial-gradient(circle at 30% 20%, var(--panel) 0, var(--bg) 70%); z-index: 50; }
+#greeter { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: safe center; overflow-y: auto; padding: 16px 0; gap: 14px; background: radial-gradient(circle at 30% 20%, var(--panel) 0, var(--bg) 70%); z-index: 50; }
 #greeter .clock { font-size: 64px; font-weight: 300; letter-spacing: 2px; }
 #greeter .date { color: var(--muted); }
 #greeter .who { font-size: 22px; font-weight: 600; }

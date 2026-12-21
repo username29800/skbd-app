@@ -53,7 +53,9 @@
           g.classList.add('hidden'); clearInterval(clockT); resolve();
         } catch (e) { err.textContent = e.status === 403 ? _t('비밀번호가 맞지 않습니다') : e.message; }
       };
-      if (i.password && (!hello.authed || o.term)) {
+      // a password instance always asks, even when this browser is still signed in from earlier (a session cookie lives
+      // until the browser closes; without this the greeter showed only 시작하기 until then)
+      if (i.password) {
         const pw = h('input', { type: 'password', placeholder: _t('비밀번호'), autocomplete: 'current-password' });
         g.append(h('form', { onsubmit: e => { e.preventDefault(); go(pw.value); } }, pw, h('button', { class: 'primary' }, o.term ? _t('종료') : _t('들어가기'))), err);
         setTimeout(() => pw.focus(), 50);
@@ -61,6 +63,32 @@
         g.append(h('button', { class: 'primary', style: 'font-size:18px;padding:10px 26px', onclick: () => go('') }, o.term ? _t('종료') : _t('시작하기')), err);
       }
     });
+  };
+  /** the pad lost its sign-in (the password changed, the server restarted, …): the greeter asks for the password again,
+      over the pad, which keeps its uncommitted work; resolves once signed in again */
+  let reauth = null;
+  G.signInAgain = function (hello, msg) {
+    if (reauth) return reauth;
+    const pad = document.getElementById('pad');
+    reauth = (async () => {
+      try {
+        await G.show(hello, { msg: msg || _t('다시 로그인해야 합니다. 커밋하지 않은 변경은 그대로 있습니다') });
+        const r = await Net.get('/hello');
+        if (r.authed && r.canvases) { S.info = r; S.canvases = r.canvases; if (SB.UI && SB.UI.reset) { SB.UI.reset(); SB.UI.refresh(); } }
+        if (pad) pad.classList.remove('hidden');
+        return r;
+      } finally { reauth = null; }
+    })();
+    return reauth;
+  };
+  /** after an 'instances' or 'settings' event: still signed in? (not while this pad changes its own password) */
+  G.recheck = async function () {
+    if (S.pwChanging) return;
+    try {
+      const r = await Net.get('/hello');
+      if (!r.authed) { if (!S.pwChanging) await G.signInAgain(r); return; }
+      S.info = r; SB.UI.reset(); SB.UI.refresh();
+    } catch (err) { if (err.status === 404) G.ended(_t('이 인스턴스는 종료되었습니다')); }
   };
   G.ended = function (msg) {
     document.getElementById('pad').classList.add('hidden');
@@ -121,10 +149,7 @@
     SB.events(async e => {
       if (e.type === 'commit' && e.canvas === S.cid && e.rev > S.rev && e.by !== Net.inst) { S.stale = true; SB.UI.status(); }
       else if (e.type === 'canvases') App.refreshCanvases().catch(() => {});
-      else if (e.type === 'settings' || e.type === 'instances') {
-        try { const r = await Net.get('/hello'); if (!r.authed) { G.ended(_t('인스턴스가 종료되었거나 다시 로그인해야 합니다')); return; } S.info = r; SB.UI.reset(); SB.UI.refresh(); }
-        catch (err) { if (err.status === 404) G.ended(_t('이 인스턴스는 종료되었습니다')); }
-      }
+      else if (e.type === 'settings' || e.type === 'instances') await G.recheck();
     });
     addEventListener('beforeunload', () => { App.save(true); });
   }

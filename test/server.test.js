@@ -83,7 +83,11 @@ test('instances: /inst, password, capabilities, /term', async () => {
   try {
     const r = await call('GET', '/inst'); assert.strictEqual(r.status, 302);
     const id = r.headers.get('location').slice(1); assert.ok(/^[a-z]+\d{4}$/.test(id));
-    assert.strictEqual((await call('POST', `/api/instances/${id}`, { password: 'pw1' }, { inst: id })).status, 200);
+    const set = await call('POST', `/api/instances/${id}`, { password: 'pw1' }, { inst: id });
+    assert.strictEqual(set.status, 200);
+    assert.ok(/^sb_[a-z]+\d{4}=/.test(set.headers.get('set-cookie') || ''), 'the instance that set its own password stays signed in');
+    assert.strictEqual((await call('GET', '/api/canvases', undefined, { inst: id })).status, 200);
+    await call('POST', '/api/logout', { inst: id }, { inst: id }); // a browser without that sign-in
     const cred = JSON.parse(fs.readFileSync(path.join(app.store.dir, 'cred', id + '.json')));
     assert.ok(cred.salt && cred.hash && !JSON.stringify(cred).includes('pw1'));
     assert.strictEqual((await call('GET', '/api/canvases', undefined, { inst: id })).status, 401);
