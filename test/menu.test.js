@@ -60,6 +60,33 @@ test('the menu has a vertical navigation bar: home, back and the top-level group
   } finally { SB.util.h = realH; }
 });
 
+test('screen-edge bars: left menu buttons (top-level groups), bottom tool bar (advas brush only on advas canvases)', () => {
+  const SB = global.SB;
+  const made = [], realH = SB.util.h;
+  SB.util.h = (tag, attrs, ...kids) => { const n = { tag, attrs: attrs || {}, kids: kids.flat().filter(x => x != null && x !== false), append() {}, addEventListener() {}, replaceChildren(...c) { this.kids = c.flat().filter(x => x != null && x !== false); } }; made.push(n); return n; };
+  const boxes = {};
+  for (const id of ['leftbar', 'toolbar', 'quiver', 'side', 'menuPop', 'main']) boxes[id] = { id, kids: [], classList: { contains: () => false, toggle() {}, add() {}, remove() {} }, append() {}, replaceChildren(...c) { this.kids = c.flat().filter(x => x != null && x !== false); } };
+  const base = global.document;
+  global.document = new Proxy(base, { get: (t, key) => key === 'getElementById' ? (id => boxes[id] || t.getElementById(id)) : t[key] });
+  try {
+    vm.runInThisContext(fs.readFileSync(path.join(__dirname, '..', 'client', 'menu.js'), 'utf8'), { filename: 'menu.js' });
+    const label = b => b.kids[1].kids[0];
+    SB.S.settings.variant = 'integrated';
+    SB.S.canvases = [{ id: 'c1', name: 'one', kind: 'canvas', w: 800, h: 600 }];
+    SB.UI.bars();
+    const left = boxes.leftbar.kids.filter(b => b.tag === 'button').map(label);
+    assert.strictEqual(left[0], '메뉴');
+    for (const g of ['그리기', '그림 도구', '캔버스 / 세그먼트', '뷰포트', '교환', '계산', '설정']) assert.ok(left.includes(g), g);
+    assert.deepStrictEqual(boxes.toolbar.kids.map(label), ['그리기', '지우개', 'segObj 열기', '가상 세그먼트']);
+    SB.S.canvases = [{ id: 'c1', name: 'one', kind: 'advas', w: 800, h: 600 }];
+    SB.UI.bars();
+    assert.deepStrictEqual(boxes.toolbar.kids.map(label), ['그리기', '지우개', 'advas 브러시', 'segObj 열기', '가상 세그먼트']);
+    SB.S.settings.variant = 'dedicated'; // the menu is the side screen: no menu toggle on the bar
+    SB.UI.bars();
+    assert.ok(!boxes.leftbar.kids.filter(b => b.tag === 'button').map(label).includes('메뉴'));
+  } finally { SB.util.h = realH; global.document = base; }
+});
+
 test('the built pad is one self-contained html file', () => {
   const html = require('../build.js').build();
   assert.ok(!/<script[^>]+src=/.test(html), 'no external scripts');

@@ -64,6 +64,13 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
 .menu .param { flex: 1; display: flex; flex-direction: column; gap: 8px; padding: 4px; overflow: auto; }
 .menu .param .row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
 .menu .param .big { font-size: 26px; text-align: center; padding: 10px; background: var(--panel2); border-radius: 10px; }
+#leftbar { flex: none; width: 56px; display: flex; flex-direction: column; gap: 4px; padding: 6px 4px; background: var(--panel); border-right: 1px solid var(--line); overflow-y: auto; }
+#leftbar button, #toolbar button { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; padding: 6px 2px; border-radius: 8px; min-height: 48px; }
+#leftbar button .ic, #toolbar button .ic { font-size: 19px; line-height: 1.1; }
+#leftbar button .lb, #toolbar button .lb { font-size: 10px; line-height: 1.15; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#leftbar .sep { height: 1px; background: var(--line); margin: 2px 4px; flex: none; }
+#toolbar { display: flex; gap: 6px; padding: 6px; background: var(--panel); border-top: 1px solid var(--line); }
+#toolbar button { flex: 1; min-width: 0; }
 #quiver { display: flex; gap: 6px; padding: 6px; background: var(--panel); border-top: 1px solid var(--line); }
 #quiver .cur { flex: 1; }
 #quiverPanel { position: absolute; left: 8px; right: 8px; bottom: 6px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 8px; display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; box-shadow: 0 6px 24px rgba(0,0,0,.18); z-index: 12; }
@@ -130,11 +137,13 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
     <button id="bMenu">☰</button>
   </div>
   <div id="main">
+    <div id="leftbar"></div>
     <div id="stage"><canvas id="cv"></canvas><canvas id="ov"></canvas></div>
     <div id="side" class="hidden"></div>
     <div id="menuPop" class="hidden"></div>
   </div>
   <div id="quiver"></div>
+  <div id="toolbar"></div>
 </div>
 <div id="display" class="hidden"></div>
 <div id="dialog" class="hidden"></div>
