@@ -144,11 +144,18 @@
   };
   /** the topmost segment at (x, y): the virtual layer first while a virtual one is selected or virtual mode is on */
   App.hit = function (x, y) {
-    const tryW = w => { const st = App.state(w); if (!st) return null; for (let i = st.order.length - 1; i >= 0; i--) { const g = st.segs[st.order[i]]; if (x >= g.x && y >= g.y && x < g.x + g.w && y < g.y + g.h) return st.order[i]; } return null; };
-    const v = S.vdoc ? tryW('virtual') : null;
-    if (v) return v;
-    if (S.sel.length && S.selWorld === 'virtual') return null;
-    return tryW('main');
+    // the same order as on the screen: segObj segments (virtual, then main) above every raster segment
+    const tryW = (w, top) => {
+      const st = w === 'virtual' ? (S.vdoc && S.vdoc.state()) : App.state(w); if (!st) return null;
+      for (let i = st.order.length - 1; i >= 0; i--) { const id = st.order[i], g = st.segs[id]; if (R.isTop(g) === top && x >= g.x && y >= g.y && x < g.x + g.w && y < g.y + g.h) return id; }
+      return null;
+    };
+    const noMain = S.sel.length && S.selWorld === 'virtual'; // a virtual selection keeps common segments out
+    for (const top of [true, false]) {
+      const v = tryW('virtual', top); if (v) return v;
+      const m = noMain ? null : tryW('main', top); if (m) return m;
+    }
+    return null;
   };
 
   /* ---------------- erase / modify ---------------- */
@@ -338,8 +345,7 @@
       if (ex.world === 'virtual') R.drawState(g, S.doc.state(), { alpha: 0.35, scale: v.scale });
       R.drawState(g, doc.stateAt(ex.n), { scale: v.scale });
     } else if (mode === 'integrated') {
-      R.drawState(g, st, { scale: v.scale });
-      if (S.vdoc) R.drawState(g, S.vdoc.state(), { scale: v.scale });
+      R.drawLayers(g, [st, S.vdoc && S.vdoc.state()], { scale: v.scale });
     } else if (mode === 'synced') {
       R.drawState(g, S.shown || st, { scale: v.scale });
     } else if (mode === 'local-cached') {

@@ -70,13 +70,21 @@
     ctx.fillStyle = '#fff'; ctx.fillText(name.length > 28 ? name.slice(0, 26) + '…' : name, g.x + side / 2, g.y + side * 0.87, side * 2);
     ctx.restore();
   }
-  /** draws the segments of st (ctx in canvas coordinates). o: { alpha, scale, onlyIds } */
+  /** segObj segments (not attachments) are always shown on top; one still loading counts as segObj */
+  Render.isTop = function (g) {
+    if (!g || g.k !== 'o') return false;
+    let s = null; try { s = sources.get(g.src); } catch (e) { s = null; }
+    return !s || s.role !== 'attachment';
+  };
+  /** draws the segments of st (ctx in canvas coordinates). o: { alpha, scale, layer: 'base' | 'top' (default: both) } */
   Render.drawState = function (ctx, st, o) {
     o = o || {};
     ctx.save();
     if (o.alpha != null) ctx.globalAlpha = o.alpha;
-    for (const id of st.order) {
+    const order = root.SBHistory.displayOrder(st, (id, g) => Render.isTop(g));
+    for (const id of order) {
       const g = st.segs[id];
+      if (o.layer && (o.layer === 'top') !== Render.isTop(g)) continue;
       if (o.skip && o.skip.has(id)) continue;
       if (g.k === 'o') { drawObject(ctx, g, Render.object(g.src), o.scale || 1); continue; }
       const c = Render.drawable(g.src);
@@ -84,13 +92,17 @@
     }
     ctx.restore();
   };
+  /** several states (main, then the virtual layer): every raster first, then every segObj on top */
+  Render.drawLayers = function (ctx, states, o) {
+    states = states.filter(Boolean);
+    for (const layer of ['base', 'top']) for (const st of states) Render.drawState(ctx, st, Object.assign({}, o, { layer }));
+  };
   /** the canvas as one picture (exports; canvas to snippet): an offscreen canvas element */
   Render.compose = function (st, vst, bg) {
     const c = document.createElement('canvas'); c.width = st.w; c.height = st.h;
     const g = c.getContext('2d');
     if (bg) { g.fillStyle = bg; g.fillRect(0, 0, st.w, st.h); }
-    Render.drawState(g, st);
-    if (vst) Render.drawState(g, vst);
+    Render.drawLayers(g, [st, vst]);
     return c;
   };
   /** pixels of a canvas element region -> raster source */

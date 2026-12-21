@@ -114,4 +114,17 @@ test('scribe radius: grows with time (log), shrinks with distance (rational), co
   assert.ok(r(600, 1e9) < 0.001);
 });
 
+test('display order: segObj segments always on top, their own order kept; ORD still orders within each group', () => {
+  const st = { order: ['a', 'o1', 'b', 'o2', 'c'], segs: { a: {}, o1: { k: 'o' }, b: {}, o2: { k: 'o' }, c: {} } };
+  const top = (id, g) => g.k === 'o';
+  assert.deepStrictEqual(H.displayOrder(st, top), ['a', 'b', 'c', 'o1', 'o2']);
+  const c = new H.Canvas({});
+  const obj = C.encodeSource({ t: 'o', mime: 'text/plain', name: 'n.txt', role: 'segobj', data: C.utf8.encode('x') });
+  c.append('o1+NEW:0,0,64,64,' + obj); c.append('o2+NEW:10,10,64,64,' + obj); c.append('r+NEW:' + dot(5, 5));
+  c.append('o1+ORD:top'); c.append('r+ORD:bottom');
+  assert.deepStrictEqual(H.displayOrder(c.state(), top), ['r', 'o2', 'o1']);
+  c.append('r+ORD:top'); // a raster put on top stays below every segObj
+  assert.deepStrictEqual(H.displayOrder(c.state(), top), ['r', 'o2', 'o1']);
+});
+
 run(__filename);
