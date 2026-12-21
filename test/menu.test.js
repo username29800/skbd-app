@@ -29,6 +29,37 @@ test('the menu tree builds for root and for an instance (session mode on / off)'
   }
 });
 
+test('segObj previews: images and documents previewed, XML (and markup like it) download-only', () => {
+  const k = global.SB.Features.previewKind;
+  assert.strictEqual(k('image/png', 'a.png'), 'image');
+  assert.strictEqual(k('application/pdf', 'a.pdf'), 'pdf');
+  assert.strictEqual(k('text/plain', 'a.txt'), 'text');
+  assert.strictEqual(k('text/markdown', 'a.md'), 'markdown');
+  for (const [m, n] of [['text/xml', 'a.xml'], ['application/xml', 'b.xml'], ['text/html', 'c.html'], ['image/svg+xml', 'd.svg'], ['text/plain', 'e.xml'], ['application/octet-stream', 'f.xhtml']]) assert.strictEqual(k(m, n), 'xml', m + ' ' + n);
+  assert.strictEqual(k('audio/mpeg', 'a.mp3'), 'audio'); assert.strictEqual(k('application/zip', 'a.zip'), 'none');
+});
+
+test('the menu has a vertical navigation bar: home, back and the top-level groups', () => {
+  const SB = global.SB;
+  const made = [];
+  const realH = SB.util.h;
+  const fake = (tag, attrs, ...kids) => { const n = { tag, attrs: attrs || {}, kids: kids.flat().filter(x => x != null && x !== false), append() {}, addEventListener() {}, replaceChildren(...c) { this.kids = c; } }; made.push(n); return n; };
+  SB.util.h = fake;
+  try {
+    const src = fs.readFileSync(path.join(__dirname, '..', 'client', 'menu.js'), 'utf8');
+    vm.runInThisContext(src, { filename: 'menu.js' }); // menu.js again, with the recording h
+    const box = { id: 'side', classList: { contains: () => false }, replaceChildren(...c) { this.kids = c; } };
+    global.document = new Proxy(global.document, { get: (t, key) => key === 'getElementById' ? (id => id === 'side' ? box : t.getElementById(id)) : t[key] });
+    SB.S.settings.variant = 'dedicated';
+    SB.UI.refresh();
+    const nav = made.find(n => n.attrs.class === 'menunav');
+    assert.ok(nav, 'nav bar made');
+    const labels = made.filter(n => n.attrs.class && /^nav/.test(n.attrs.class) && n.tag === 'button').map(n => n.kids[1].kids[0]);
+    assert.deepStrictEqual(labels.slice(0, 2), ['처음', '뒤로']);
+    for (const g of ['그리기', '그림 도구', '뷰포트', '교환', '계산', '설정']) assert.ok(labels.includes(g), g);
+  } finally { SB.util.h = realH; }
+});
+
 test('the built pad is one self-contained html file', () => {
   const html = require('../build.js').build();
   assert.ok(!/<script[^>]+src=/.test(html), 'no external scripts');

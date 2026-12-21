@@ -33,9 +33,17 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
 #main { flex: 1; display: flex; min-height: 0; position: relative; }
 #stage { flex: 1; position: relative; overflow: hidden; background: var(--bg); }
 #stage canvas { position: absolute; left: 0; top: 0; touch-action: none; }
-#side { width: 300px; border-left: 1px solid var(--line); background: var(--panel); display: flex; flex-direction: column; min-height: 0; }
-#menuPop { position: absolute; right: 10px; top: 10px; width: min(380px, calc(100% - 20px)); height: min(520px, calc(100% - 20px)); background: var(--panel); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 8px 30px rgba(0,0,0,.18); display: flex; flex-direction: column; z-index: 10; }
-.menu { flex: 1; display: flex; flex-direction: column; min-height: 0; padding: 6px; gap: 6px; }
+#side { width: 340px; border-left: 1px solid var(--line); background: var(--panel); display: flex; flex-direction: column; min-height: 0; }
+#menuPop { position: absolute; right: 10px; top: 10px; width: min(440px, calc(100% - 20px)); height: min(520px, calc(100% - 20px)); background: var(--panel); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 8px 30px rgba(0,0,0,.18); display: flex; flex-direction: column; z-index: 10; }
+.menuwrap { flex: 1; display: flex; min-height: 0; }
+.menunav { flex: none; width: 58px; display: flex; flex-direction: column; gap: 4px; padding: 6px 4px; border-right: 1px solid var(--line); overflow-y: auto; }
+.menunav .sep { height: 1px; background: var(--line); margin: 2px 4px; flex: none; }
+.menunav button.nav { flex: none; display: flex; flex-direction: column; align-items: center; gap: 1px; padding: 6px 2px; border-radius: 8px; }
+.menunav button.nav .ic { font-size: 18px; line-height: 1.1; }
+.menunav button.nav .lb { font-size: 10px; line-height: 1.15; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.menunav button.nav.on { background: var(--accent); color: var(--accent-fg); border-color: var(--accent-lo); }
+.menunav button.nav:disabled { opacity: .4; }
+.menu { flex: 1; display: flex; flex-direction: column; min-height: 0; min-width: 0; padding: 6px; gap: 6px; }
 .menu .crumb { display: flex; gap: 6px; align-items: center; font-size: 13px; color: var(--muted); }
 .menu .crumb b { color: var(--fg); flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .menu .area { flex: 1; position: relative; display: flex; flex-direction: column; min-height: 0; }
@@ -3526,11 +3534,12 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
     const n = current(), items = itemsOf(n), pg = pages(items);
     M.page = Math.max(0, Math.min(M.page, pg.length - 1));
     const menu = h('div', { class: 'menu' });
+    el.replaceChildren(h('div', { class: 'menuwrap' }, navBar(), menu));
     menu.append(h('div', { class: 'crumb' },
       M.stack.length > 1 || M.param ? h('button', { onclick: () => { if (M.param) M.param = null; else { M.stack.pop(); M.page = 0; } M.zoom = null; UI.refresh(); } }, '◀') : null,
       h('b', null, M.stack.map(x => x.label).join(' › ')),
       el.id === 'menuPop' ? h('button', { onclick: () => UI.toggleMenu(false) }, '✕') : null));
-    if (M.param) { menu.append(paramView(M.param)); el.replaceChildren(menu); UI.quiver(); UI.status(); return; }
+    if (M.param) { menu.append(paramView(M.param)); UI.quiver(); UI.status(); return; }
     const area = h('div', { class: 'area' });
     const up = h('div', { class: 'scroll' + (M.page > 0 ? ' live' : ''), onclick: () => { if (M.page > 0) { M.page--; UI.refresh(); } } }, M.page > 0 ? '▲' : '');
     const down = h('div', { class: 'scroll' + (M.page < pg.length - 1 ? ' live' : ''), onclick: () => { if (M.page < pg.length - 1) { M.page++; UI.refresh(); } } }, M.page < pg.length - 1 ? `▼ ${M.page + 1}/${pg.length}` : (pg.length > 1 ? `${M.page + 1}/${pg.length}` : ''));
@@ -3543,9 +3552,20 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
       area.append(h('div', { class: 'zoom', onclick: () => { M.zoom = null; UI.refresh(); } }, zt));
     }
     menu.append(area);
-    el.replaceChildren(menu);
     UI.quiver(); UI.status();
   };
+  /* the vertical navigation bar on the menu's left: home (the top menu), back, then the top-level groups; the group the
+     menu is in is marked. Moving between menus runs at once (no enlarged confirmation). */
+  function navBar() {
+    const top = M.stack[0], groups = itemsOf(top).filter(x => x.kind === 'sub'), inGroup = M.stack[1] && M.stack[1].id;
+    const go = stack => { M.stack = stack; M.page = 0; M.zoom = null; M.param = null; stack.forEach(register); UI.refresh(); };
+    const btn = (icon, title, cur, fn, off) => h('button', { class: 'nav' + (cur ? ' on' : ''), title, disabled: off ? true : null, onclick: e => { e.stopPropagation(); fn(); } }, h('span', { class: 'ic' }, icon), h('span', { class: 'lb' }, title));
+    return h('div', { class: 'menunav' },
+      btn('⌂', _t('처음'), M.stack.length === 1 && !M.param, () => go([top])),
+      btn('◀', _t('뒤로'), false, () => { if (M.param) { M.param = null; M.zoom = null; UI.refresh(); } else if (M.stack.length > 1) go(M.stack.slice(0, -1)); }, M.stack.length < 2 && !M.param),
+      h('div', { class: 'sep' }),
+      groups.map(gp => btn(gp.icon || '•', gp.label, inGroup === gp.id, () => go([top, gp]))));
+  }
   UI.reset = () => { M.stack = []; M.page = 0; M.zoom = null; M.param = null; registry.clear(); };
 
   /* ---------------- quiver: quick function history ---------------- */
@@ -4190,7 +4210,7 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
   async function vobjOpen(ref, name, mime) {
     const r = await Net.api('GET', `/canvases/${ref.canvas}/vobj/${ref.id}`, undefined, { raw: true });
     const blob = await r.blob();
-    viewer(name + ' (' + _t('가상 segObj') + ')', previewOf(new Uint8Array(await blob.arrayBuffer()), mime, name), [
+    viewer(name + ' (' + _t('가상 segObj') + ')', previewOf(new Uint8Array(await blob.arrayBuffer()), blob.type && blob.type !== 'application/octet-stream' ? blob.type : mime, name), [
       h('button', { onclick: () => download(name, blob) }, _t('내려받기 (외부 앱으로 열기)')),
       h('button', { onclick: async () => { const f = await fileInput(''); if (!f) return; await Net.api('POST', `/canvases/${ref.canvas}/vobj?id=${ref.id}&name=${encodeURIComponent(f.name)}&mime=${encodeURIComponent(f.type || guessMime(f.name))}`, f); toast(_t('파일을 교체했습니다')); } }, _t('파일 교체')),
     ]);
@@ -4200,14 +4220,30 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
     v.replaceChildren(h('div', { class: 'bar' }, h('b', null, title), buttons || [], h('button', { onclick: () => { v.classList.add('hidden'); v.replaceChildren(); } }, _t('닫기'))), h('div', { class: 'body' }, body));
     v.classList.remove('hidden');
   }
+  /* segObj previews: images and documents (text, markdown, pdf) are previewed; XML documents (and the markup kinds that
+     are XML or behave like it: html, xhtml, svg, xsl, rss, atom) are only downloaded, for security; audio and video play. */
+  const XML_EXT = /\.(xml|html?|xhtml|svg|xsl|xslt|rss|atom|plist|xaml|kml|gpx)$/i;
+  F.previewKind = function (mime, name) {
+    mime = String(mime || '').toLowerCase();
+    if (/xml|html|svg/.test(mime) || XML_EXT.test(name || '')) return 'xml';
+    if (/^image\//.test(mime)) return 'image';
+    if (mime === 'application/pdf') return 'pdf';
+    if (mime === 'text/markdown' || /\.(md|markdown)$/i.test(name || '')) return 'markdown';
+    if (/^text\/|json|javascript/.test(mime) || /\.(txt|js|ts|c|cpp|h|cs|m|java|kt|rs|zig|pl|go|sh|bash|zsh|py|json)$/i.test(name || '')) return 'text';
+    if (/^audio\//.test(mime)) return 'audio';
+    if (/^video\//.test(mime)) return 'video';
+    return 'none';
+  };
   function previewOf(data, mime, name) {
+    const kind = F.previewKind(mime, name);
+    if (kind === 'xml') return h('div', null, _t('XML 문서는 보안을 위해 미리보기 없이 내려받기만 할 수 있습니다.'));
+    if (kind === 'text' || kind === 'markdown') return h('pre', { style: 'white-space:pre-wrap' }, C.utf8.decode(data)); // shown as text, never rendered
+    if (kind === 'none') return h('div', null, _t('미리보기를 지원하지 않는 형식입니다. 내려받아 외부 앱으로 여세요.'));
     const url = URL.createObjectURL(new Blob([data], { type: mime }));
-    if (/^image\//.test(mime)) return h('img', { src: url, alt: name });
-    if (/^audio\//.test(mime)) return h('audio', { src: url, controls: true });
-    if (/^video\//.test(mime)) return h('video', { src: url, controls: true });
-    if (/pdf/.test(mime)) return h('iframe', { src: url, title: name, style: 'height:80vh' });
-    if (/^text\/|xml|json/.test(mime)) return h('pre', { style: 'white-space:pre-wrap' }, C.utf8.decode(data));
-    return h('div', null, _t('미리보기를 지원하지 않는 형식입니다. 내려받아 외부 앱으로 여세요.'));
+    if (kind === 'image') return h('img', { src: url, alt: name });
+    if (kind === 'pdf') return h('iframe', { src: url, title: name, style: 'height:80vh' });
+    if (kind === 'audio') return h('audio', { src: url, controls: true });
+    return h('video', { src: url, controls: true });
   }
   /** replaces an object segment's content: a new segment at the same place, the old one removed (both in history) */
   function replaceObject(world, id, src) {
@@ -4223,19 +4259,21 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
     const s = R.sources.get(g.src); if (!s) { toast(_t('받아오는 중입니다')); return; }
     if (s.role === 'vobj') { const ref = JSON.parse(C.utf8.decode(s.data)); return vobjOpen(ref, s.name, s.mime); }
     if (s.mime === 'application/x-sboard-plc') return plcOpen(world, id, s);
-    const textual = /^text\/|xml|json|javascript/.test(s.mime) || /\.(txt|md|xml|html|js|ts|c|cpp|h|cs|m|java|kt|rs|zig|pl|go|sh|bash|zsh|py|json)$/i.test(s.name);
-    if (textual && SB.WitmedView) {
+    const kind = F.previewKind(s.mime, s.name), dl = h('button', { onclick: () => download(s.name, new Blob([s.data], { type: 'application/octet-stream' })) }, _t('내려받기'));
+    const edit = (kind === 'text' || kind === 'markdown') && SB.WitmedView ? h('button', { onclick: () => {
+      document.getElementById('viewer').classList.add('hidden');
       let cur = id;
-      return SB.WitmedView.open({
+      SB.WitmedView.open({
         text: C.utf8.decode(s.data), name: s.name,
         save: (text, name) => {
           const now = App.state(world).segs[cur]; if (!now) throw new Error(_t('세그먼트가 없어졌습니다'));
+          if (F.previewKind(guessMime(name), name) === 'xml') throw new Error(_t('XML 문서 이름으로는 저장할 수 없습니다'));
           cur = replaceObject(world, cur, { t: 'o', mime: guessMime(name) === 'application/octet-stream' ? s.mime : guessMime(name), name, role: s.role, data: C.utf8.encode(text) });
           return { version: App.world(world).length };
         },
       });
-    }
-    viewer(s.name, previewOf(s.data, s.mime, s.name), [h('button', { onclick: () => download(s.name, new Blob([s.data], { type: s.mime })) }, _t('내려받기'))]);
+    } }, _t('witmed로 편집')) : null;
+    viewer(s.name, previewOf(s.data, s.mime, s.name), [edit, dl]);
   };
   /* plc (Penless Canvas): a feed of other segObjs with comments; "#3" in a comment links to post 3 */
   function plcOpen(world, id, s) {
@@ -4588,7 +4626,7 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
     const out = [];
     for (const w of ['main', 'virtual']) {
       const s = SB.App.state(w); if (!s) continue;
-      for (const id of s.order) { const g = s.segs[id]; if (g.k !== 'o') continue; const src = SB.Render.sources.get(g.src); if (src && /^text\/|xml|json/.test(src.mime)) out.push({ id, name: src.name }); }
+      for (const id of s.order) { const g = s.segs[id]; if (g.k !== 'o') continue; const src = SB.Render.sources.get(g.src); if (src && ['text', 'markdown'].includes(SB.Features.previewKind(src.mime, src.name))) out.push({ id, name: src.name }); }
     }
     return out;
   }
