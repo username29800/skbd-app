@@ -172,7 +172,7 @@
         const rE = Math.max(st.modify.rErase, st.modify.rDraw);
         const e = Tools.strokeRaster([pts], rE, 0, '#000'); App.erase(e.r, e.x, e.y);
         const d = Tools.strokeRaster([pts], st.modify.rDraw, 0, st.brush.color); App.newInk(d.r, d.x, d.y);
-      } else if (s.tool === 'brush') { const r = Tools.advasRaster(s.pts, st.advas, getComputedStyle(document.documentElement).getPropertyValue('--paper').trim() || '#fff'); App.newInk(r.r, r.x, r.y); }
+      } else if (s.tool === 'brush') { const r = Tools.advasRaster(s.pts, st.advas, App.background()); App.newInk(r.r, r.x, r.y); }
     } catch (e) { toast(e.message); }
   }
   function tap(p) {

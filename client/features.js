@@ -34,11 +34,15 @@
     const w = h('input', { type: 'number', value: 1280, style: 'width:90px' }), hh = h('input', { type: 'number', value: 800, style: 'width:90px' });
     const so = h('input', { type: 'checkbox' }), lim = h('input', { type: 'number', value: 0, style: 'width:110px', title: 'bytes, 0 = no limit' });
     const rnd = h('button', { onclick: () => { name.value = root.SBNames.canvasName(); } }, _t('랜덤 이름'));
+    const bg = h('input', { value: '#ffffff', style: 'width:120px', placeholder: '#ffffff' }), bgPick = h('input', { type: 'color', value: '#ffffff' });
+    bgPick.addEventListener('input', () => { bg.value = bgPick.value; });
     const body = h('div', { style: 'display:flex;flex-direction:column;gap:8px' }, h('div', { class: 'row' }, name, rnd), SB.dialog.keyboard6(name),
+      kind === 'advas' ? h('div', { class: 'row' }, _t('배경색 (html 색상)'), bg, bgPick) : null,
       h('div', { class: 'row' }, _t('크기'), w, '×', hh), h('label', { class: 'row' }, so, _t('segObj 지원'), _t('용량 제한(바이트, 0=없음)'), lim));
     const ok = await D.openDialog(kind === 'advas' ? _t('advas 캔버스 만들기') : 'create canvas', body, [['취소', false], ['만들기', true, true]]);
     if (!ok) return;
-    const c = await Net.post('/canvases', { name: name.value.trim() || root.SBNames.canvasName(), w: +w.value, h: +hh.value, kind, segObj: so.checked ? { limit: +lim.value || 0 } : null });
+    if (kind === 'advas' && !F.isColor(bg.value.trim())) throw new Error(_t('html 색상이 아닙니다: {0}', bg.value));
+    const c = await Net.post('/canvases', { name: name.value.trim() || root.SBNames.canvasName(), w: +w.value, h: +hh.value, kind, bg: kind === 'advas' ? bg.value.trim() : undefined, segObj: so.checked ? { limit: +lim.value || 0 } : null });
     await App.refreshCanvases(); await App.openCanvas(c.id); toast(_t('캔버스를 만들었습니다: {0}', c.name));
   };
   F.renameCanvas = async function () {
@@ -46,6 +50,17 @@
     const c = App.canvasInfo(), v = await D.askText('rename canvas', c.name);
     if (!v) return;
     await Net.post(`/canvases/${S.cid}/rename`, { name: v.trim() }); await App.refreshCanvases(); App.render();
+  };
+  F.isColor = v => H.COLOR_RE.test(v) && (!root.CSS || !CSS.supports || CSS.supports('color', v));
+  /** advas only: set or change the canvas background colour (an HTML colour) */
+  F.setBackground = async function (v) {
+    need('sys/canvas', 'background colour');
+    if (!App.canvasInfo() || App.canvasInfo().kind !== 'advas') throw new Error(_t('배경색은 advas 캔버스에서만 바꿀 수 있습니다. 일반 캔버스는 흰색입니다'));
+    v = String(v || '').trim();
+    if (v && !F.isColor(v)) throw new Error(_t('html 색상이 아닙니다: {0}', v));
+    await Net.post(`/canvases/${S.cid}/bg`, { bg: v });
+    S.doc.bg = v || null; if (S.syncJSON) S.syncJSON.bg = v || null;
+    await App.refreshCanvases(); App.render();
   };
   F.csize = () => { if (!S.csize || S.csize.cid !== S.cid) { const s = App.state(); S.csize = { cid: S.cid, w: s.w, h: s.h }; } return S.csize; };
   F.resizeCanvas = function () {
@@ -316,8 +331,8 @@
   async function exportImage(fmt, name) {
     const stt = App.state(), vst = S.vdoc ? S.vdoc.state() : null;
     await R.ensure(stt.order.map(id => stt.segs[id].src));
-    const bg = getComputedStyle(document.documentElement).getPropertyValue('--paper').trim() || '#fff';
-    const c = R.compose(stt, vst, fmt === 'png' ? null : bg);
+    const bg = App.background();
+    const c = R.compose(stt, vst, bg);
     if (fmt === 'pdf') return download(name + '.pdf', Exchange.pdf(c, bg), 'application/pdf');
     const blob = await new Promise(res => c.toBlob(res, 'image/' + fmt, 0.92));
     if (!blob || (fmt === 'webp' && blob.type !== 'image/webp')) throw new Error(_t('이 브라우저는 {0} 형식으로 저장하지 못합니다', fmt));

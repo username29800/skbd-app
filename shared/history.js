@@ -40,6 +40,8 @@
   const COMPACT_STEPS = ['-', 'backup-created', 'recent-history-saved', 'base-snapshot-saved', 'history-created', 'reference-moved', 'old-buffers-deleted'];
   const OPS = ['NEW', 'DEL', 'RSZ', 'POS', 'DUP', 'MRG', 'SUB', 'CAP', 'ORD', 'CSZ'];
   const SEG_RE = /^[A-Za-z0-9_.-]{1,64}$/;
+  /** an HTML colour: #rgb[a] / #rrggbb[aa], a colour name, rgb[a]() or hsl[a]() */
+  const COLOR_RE = /^(?:#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})|[a-z]{3,30}|(?:rgba?|hsla?)\([0-9.,%\s/deg+-]{1,60}\))$/i;
 
   class SBError extends Error { constructor(msg, code) { super(msg); this.code = code || 'invalid'; } }
   const bad = (m, code) => { throw new SBError(m, code); };
@@ -220,6 +222,7 @@
       this.name = meta.name || this.id;
       this.kind = meta.kind === 'advas' ? 'advas' : 'canvas';
       this.segObj = meta.segObj || null;
+      this.bg = this.kind === 'advas' && meta.bg ? String(meta.bg) : null; // background colour: advas only (others white)
       this.created = meta.created || Date.now();
       this.migratedFrom = meta.migratedFrom || null;
       this.compressCount = 0;
@@ -293,7 +296,7 @@
     }
     /** continue in a new canvas: the current state compacted into the new canvas's backup, compaction count 0 */
     migrate(meta, onStep) {
-      const nc = new Canvas(Object.assign({ name: this.name, kind: this.kind, segObj: this.segObj, migratedFrom: this.id }, meta), this.sources);
+      const nc = new Canvas(Object.assign({ name: this.name, kind: this.kind, segObj: this.segObj, bg: this.bg, migratedFrom: this.id }, meta), this.sources);
       const step = n => { nc.status = STATUS.COMPACT + n; if (onStep) onStep(n, nc); };
       step(0);                                              // new canvas created
       nc.backup = []; step(1);                              // new backup buffer
@@ -318,7 +321,9 @@
       }
       return live;
     }
-    meta() { return { id: this.id, name: this.name, kind: this.kind, segObj: this.segObj, created: this.created, migratedFrom: this.migratedFrom }; }
+    meta() { return { id: this.id, name: this.name, kind: this.kind, segObj: this.segObj, bg: this.bg, created: this.created, migratedFrom: this.migratedFrom }; }
+    /** the canvas background: an HTML colour on advas canvases, always white on the others */
+    background() { return this.kind === 'advas' && this.bg ? this.bg : '#ffffff'; }
     toJSON() {
       return Object.assign(this.meta(), { compressCount: this.compressCount, base: this.base, backup: this.backup, history: this.history, cursor: this.cursor, rev: this.rev, status: this.status });
     }
@@ -338,5 +343,5 @@
   }
   const newSegId = () => 's' + Date.now().toString(36) + Math.floor(Math.random() * 46656).toString(36).padStart(3, '0');
 
-  return { LIMITS, STATUS, COMPACT_STEPS, OPS, SEG_RE, SBError, parseLine, formatLine, stripId, Sources, recipeInputs, apply, cloneState, emptyState, Canvas, snapshot, newSegId };
+  return { COLOR_RE, LIMITS, STATUS, COMPACT_STEPS, OPS, SEG_RE, SBError, parseLine, formatLine, stripId, Sources, recipeInputs, apply, cloneState, emptyState, Canvas, snapshot, newSegId };
 });

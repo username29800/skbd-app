@@ -266,7 +266,8 @@ function createApp(o) {
     if (route('GET', ['canvases'])) return send(res, 200, { canvases: Array.from(store.canvases.values()).filter(c => inst.can(who, 'sync/read', c.id)).map(canvasInfo), rootCanvas: inst.settings.rootCanvas });
     if (route('POST', ['canvases'])) {
       inst.need_(who, 'sys/canvas'); const b = await json(req);
-      const c = newCanvas({ name: b.name || Names.canvasName(), w: Math.max(1, b.w | 0 || 1280), h: Math.max(1, b.h | 0 || 800), kind: b.kind, segObj: b.segObj ? { limit: Math.max(0, +b.segObj.limit || 0) } : null });
+      if (b.bg != null && (b.kind !== 'advas' || !H.COLOR_RE.test(String(b.bg)))) err(400, 'a background colour is for advas canvases only, as an HTML colour', 'bg');
+      const c = newCanvas({ name: b.name || Names.canvasName(), w: Math.max(1, b.w | 0 || 1280), h: Math.max(1, b.h | 0 || 800), kind: b.kind, bg: b.bg || null, segObj: b.segObj ? { limit: Math.max(0, +b.segObj.limit || 0) } : null });
       feed.emit('canvases', {});
       return send(res, 200, canvasInfo(c));
     }
@@ -295,6 +296,14 @@ function createApp(o) {
         feed.emit('canvases', {}); return send(res, 200, { ok: true });
       }
       if (M === 'POST' && sub === 'rename') { inst.need_(who, 'sys/canvas', c.id); const b = await json(req); c.name = String(b.name || '').slice(0, 80) || c.name; store.writeRef(c); feed.emit('canvases', {}); return send(res, 200, canvasInfo(c)); }
+      if (M === 'POST' && sub === 'bg') { // advas only: the background colour (an HTML colour); other canvases stay white
+        inst.need_(who, 'sys/canvas', c.id); const b = await json(req);
+        if (c.kind !== 'advas') err(400, 'only advas canvases have a background colour; the others are white', 'bg');
+        const v = String(b.bg || '').trim();
+        if (v && !H.COLOR_RE.test(v)) err(400, 'not an HTML colour', 'bg');
+        c.bg = v || null; store.writeRef(c); feed.emit('canvases', {});
+        return send(res, 200, canvasInfo(c));
+      }
       if (M === 'POST' && sub === 'approve') {
         inst.need_(who, 'sync/write', c.id); const b = await json(req);
         if (+b.rev !== c.rev) err(409, 'not up to date: flip to fetch the latest changes first', 'stale');
