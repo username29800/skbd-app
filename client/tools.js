@@ -1,0 +1,223 @@
+/* sboard pad: input tools — continuous writing (draw / erase / modify, advas brushes) and the point tools (line, continuous
+ * line, shapes, text, select, open, point requests). Only writing is continuous; every other tool takes taps. */
+(function (root) {
+  'use strict';
+  const SB = root.SB, S = SB.S, App = SB.App, R = SB.Render, { toast } = SB.util;
+  const Tools = SB.Tools = {};
+  const CONTINUOUS = new Set(['draw', 'erase', 'modify', 'brush']);
+  Tools.CONTINUOUS = CONTINUOUS;
+
+  /* ---------------- rasterising ---------------- */
+  function box(polys, pad) {
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const pl of polys) for (const p of pl) { x0 = Math.min(x0, p[0]); y0 = Math.min(y0, p[1]); x1 = Math.max(x1, p[0]); y1 = Math.max(y1, p[1]); }
+    x0 = Math.floor(x0 - pad); y0 = Math.floor(y0 - pad);
+    return { x: x0, y: y0, w: Math.ceil(x1 + pad) - x0 + 1, h: Math.ceil(y1 + pad) - y0 + 1 };
+  }
+  function surface(b) { const c = document.createElement('canvas'); c.width = Math.max(1, b.w); c.height = Math.max(1, b.h); const g = c.getContext('2d'); g.translate(-b.x, -b.y); g.lineCap = 'round'; g.lineJoin = 'round'; return { c, g }; }
+  function path(g, pl, r) {
+    g.beginPath();
+    if (pl.length === 1) { g.arc(pl[0][0], pl[0][1], r, 0, Math.PI * 2); g.fill(); return; }
+    pl.forEach((p, i) => i ? g.lineTo(p[0], p[1]) : g.moveTo(p[0], p[1]));
+    g.lineWidth = r * 2; g.stroke();
+  }
+  /** di-radial (rIn > 0: a hollow brush) or mono-radial stroke -> { r, x, y } */
+  Tools.strokeRaster = function (polys, rOut, rIn, color) {
+    rOut = Math.max(0.5, +rOut || 1); rIn = Math.max(0, Math.min(+rIn || 0, rOut - 0.25));
+    const b = box(polys, rOut + 2), { c, g } = surface(b);
+    g.strokeStyle = g.fillStyle = color || '#111';
+    for (const pl of polys) path(g, pl, rOut);
+    if (rIn > 0) { g.globalCompositeOperation = 'destination-out'; g.strokeStyle = g.fillStyle = '#000'; for (const pl of polys) path(g, pl, rIn); }
+    return { r: R.rasterOf(c), x: b.x, y: b.y };
+  };
+  /* advas brushes: dabs along the stroke */
+  const hex = SB.Theme.hex;
+  const lerp = (a, b, t) => a.map((v, i) => Math.round(v + (b[i] - v) * t));
+  const rgba = (c, a) => `rgba(${c[0]},${c[1]},${c[2]},${a})`;
+  function resample(pts, step) {
+    const out = [pts[0].concat([0])]; let acc = 0;
+    for (let i = 1; i < pts.length; i++) {
+      const a = pts[i - 1], b = pts[i], d = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      if (!d) continue;
+      let t = step - acc;
+      while (t <= d) { const k = t / d, last = out[out.length - 1][3]; out.push([a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k, last + step]); t += step; }
+      acc = (acc + d) % step;
+    }
+    return out;
+  }
+  /** pts: [x, y, ms since pen down]; a: the advas settings -> { r, x, y } */
+  Tools.advasRaster = function (pts, a, bgColor) {
+    const R0 = Math.max(0.25, +a.r || 1), kind = a.kind || 'flat', col = hex(a.color) || [17, 17, 17], bg = hex(bgColor || '#ffffff') || [255, 255, 255];
+    if (kind === 'flat') return Tools.strokeRaster([pts.map(p => [p[0], p[1]])], R0, 0, a.color);
+    const b = box([pts], R0 + 2), { c, g } = surface(b);
+    const dabs = pts.length === 1 ? [pts[0].concat([0])] : resample(pts, Math.max(0.5, R0 / 3));
+    const colors = String(a.colors || '').split(/[,\s]+/).map(hex).filter(Boolean);
+    let order = colors.map((_, i) => i), seg = -1;
+    const scratchColor = d => {
+      if (colors.length < 2) return colors[0] || col;
+      const p = d * Math.max(0.01, +a.slope || 1) / (R0 * 10), k = Math.floor(p), f = p - k;
+      if (k !== seg) { // the next gradient colour: in turn, or always a random one when shuffled
+        seg = k;
+        if (a.shuffle) order = [order[1] == null ? 0 : order[1], Math.floor(Math.random() * colors.length)];
+      }
+      const i = a.shuffle ? order[0] : k % colors.length, j = a.shuffle ? order[1] : (k + 1) % colors.length;
+      return lerp(colors[i], colors[j], f);
+    };
+    let moved = 0;
+    for (let i = 0; i < dabs.length; i++) {
+      const [x, y, t, d] = dabs[i];
+      let r = R0;
+      if (kind === 'scribe') { // fountain pen: grows with the time the pen is down (log), shrinks with the distance moved (rational)
+        moved = d;
+        const grow = R0 * Math.log(1 + (t || 0) / 60) / Math.log(1 + 600 / 60);
+        const shrink = R0 * moved / (moved + 400);
+        r = Math.max(0, Math.min(R0, grow - shrink));
+        if (r <= 0.05) continue;
+        g.fillStyle = rgba(col, 1); g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill(); continue;
+      }
+      if (kind === 'scratch') { g.fillStyle = rgba(scratchColor(d), 1); g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill(); continue; }
+      const grad = g.createRadialGradient(x, y, 0, x, y, r);
+      if (kind === 'soft') { grad.addColorStop(0, rgba(col, 1)); grad.addColorStop(1, rgba(bg, 0)); }
+      else if (kind === 'soft-pastel') { grad.addColorStop(0, rgba(col, 1)); grad.addColorStop(1, rgba(bg, 1)); }
+      else { grad.addColorStop(0, rgba(col, 1)); grad.addColorStop(1, rgba(col, 0)); } // soft-alpha
+      g.fillStyle = grad; g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill();
+    }
+    return { r: R.rasterOf(c), x: b.x, y: b.y };
+  };
+
+  /* ---------------- tool switching ---------------- */
+  const AREA = { draw: 'draw', erase: 'draw', modify: 'draw', brush: 'draw', lineSrc: 'tools', lineDst: 'tools', cont: 'tools', shape: 'tools', text: 'tools', select: 'segment', selectAdd: 'segment', open: 'segment' };
+  Tools.AREA = AREA;
+  Tools.set = function (t) {
+    if (S.tool === 'cont' && t !== 'cont') Tools.finishContinuous();
+    if (t !== 'shape') S.shapePts = [];
+    S.tool = t; S.pick = null;
+    if (AREA[t]) SB.UI && SB.UI.used(AREA[t], t);
+    App.render(); if (SB.UI) SB.UI.refresh();
+  };
+  /** a point request: n taps on the canvas, then done(points) */
+  Tools.pick = function (label, n, done) {
+    S.pick = { label, n, pts: [], done }; App.render(); if (SB.UI) SB.UI.refresh();
+    toast(label);
+  };
+  Tools.finishContinuous = function () {
+    const pts = S.contPts; S.contPts = [];
+    if (pts.length < 2) { App.render(); return; }
+    const s = Tools.strokeRaster([pts], S.settings.lineR, 0, S.settings.brush.color);
+    App.newInk(s.r, s.x, s.y);
+  };
+  Tools.lineDraw = function () {
+    if (!S.lineSrc.length || !S.lineDst.length) { toast(_t('src 점과 dst 점이 하나 이상 필요합니다')); return; }
+    const polys = [];
+    for (const a of S.lineSrc) for (const b of S.lineDst) polys.push([a, b]);
+    const s = Tools.strokeRaster(polys, S.settings.lineR, 0, S.settings.brush.color);
+    App.newInk(s.r, s.x, s.y);
+    toast(_t('직선 {0}개를 그렸습니다', polys.length));
+    if (S.settings.autoClearLines) Tools.lineClear();
+  };
+  Tools.lineClear = function () { S.lineSrc = []; S.lineDst = []; App.render(); };
+  Tools.shapeDone = function () {
+    const K = root.SBShapes.KINDS[S.shapeKind];
+    if (S.shapePts.length < K.steps.length) return;
+    try {
+      const polys = root.SBShapes.build(S.shapeKind, S.shapePts, { angle: S.settings.angle, unit: S.settings.angleUnit });
+      const s = Tools.strokeRaster(polys, S.settings.lineR, 0, S.settings.brush.color);
+      App.newInk(s.r, s.x, s.y);
+    } catch (e) { toast(e.message); }
+    S.shapePts = []; App.render();
+  };
+  Tools.textAt = async function (p) {
+    const v = await SB.dialog.askText(_t('텍스트 (영어)'), '', { hint: _t('선택한 위치에 영어 텍스트를 씁니다') });
+    if (!v) return;
+    const text = v.replace(/[^\x20-\x7e\n]/g, ''), size = +S.settings.text.size || 32;
+    if (!text.trim()) { toast(_t('영어 텍스트만 쓸 수 있습니다')); return; }
+    const lines = text.split('\n'), m = document.createElement('canvas').getContext('2d');
+    m.font = `${size}px system-ui, sans-serif`;
+    const w = Math.ceil(Math.max(...lines.map(l => m.measureText(l).width))) + 4, hh = Math.ceil(size * 1.25 * lines.length) + 4;
+    const c = document.createElement('canvas'); c.width = w; c.height = hh;
+    const g = c.getContext('2d'); g.font = m.font; g.fillStyle = S.settings.text.color; g.textBaseline = 'top';
+    lines.forEach((l, i) => g.fillText(l, 2, 2 + i * size * 1.25));
+    App.newInk(R.rasterOf(c), Math.round(p[0]), Math.round(p[1]));
+  };
+
+  /* ---------------- pointer input ---------------- */
+  let stroke = null, pressT = null;
+  function overlay() { return document.getElementById('ov'); }
+  function clearOverlay() { const o = overlay(); o.getContext('2d').clearRect(0, 0, o.width, o.height); }
+  function livePreview() {
+    const o = overlay(), g = o.getContext('2d'), mode = App.variant();
+    g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, o.width, o.height);
+    if (!stroke || mode === 'dedicated' || mode === 'synced') return;
+    App.setTransform(g); g.lineCap = 'round'; g.lineJoin = 'round';
+    const pts = stroke.pts, t = stroke.tool, st = S.settings;
+    if (mode === 'local-cached') { g.strokeStyle = g.fillStyle = '#333'; App.drawTrace(g, { r: stroke.r, pts }); return; }
+    if (t === 'erase' || t === 'modify') {
+      g.strokeStyle = 'rgba(200,60,60,.35)'; g.fillStyle = g.strokeStyle;
+      path(g, pts, t === 'erase' ? st.eraser.rOut : st.modify.rErase);
+      if (t === 'erase') return;
+    }
+    const col = t === 'brush' ? st.advas.color : st.brush.color, r = t === 'brush' ? st.advas.r : t === 'modify' ? st.modify.rDraw : st.brush.rOut;
+    g.strokeStyle = g.fillStyle = col; path(g, pts, r);
+    if (t === 'draw' && st.brush.rIn > 0) { g.globalCompositeOperation = 'destination-out'; path(g, pts, st.brush.rIn); g.globalCompositeOperation = 'source-over'; }
+  }
+  function strokeEnd() {
+    const s = stroke; stroke = null; clearOverlay();
+    if (!s || !s.pts.length) return;
+    const st = S.settings, pts = s.pts.map(p => [p[0], p[1]]);
+    if (App.variant() === 'local-cached') S.traces.push({ r: s.r, pts });
+    try {
+      if (s.tool === 'draw') { const r = Tools.strokeRaster([pts], st.brush.rOut, st.brush.rIn, st.brush.color); App.newInk(r.r, r.x, r.y); }
+      else if (s.tool === 'erase') { const r = Tools.strokeRaster([pts], st.eraser.rOut, st.eraser.rIn, '#000'); App.erase(r.r, r.x, r.y); App.changed(); }
+      else if (s.tool === 'modify') { // erase with one radius, then draw with another (erase >= draw)
+        const rE = Math.max(st.modify.rErase, st.modify.rDraw);
+        const e = Tools.strokeRaster([pts], rE, 0, '#000'); App.erase(e.r, e.x, e.y);
+        const d = Tools.strokeRaster([pts], st.modify.rDraw, 0, st.brush.color); App.newInk(d.r, d.x, d.y);
+      } else if (s.tool === 'brush') { const r = Tools.advasRaster(s.pts, st.advas, getComputedStyle(document.documentElement).getPropertyValue('--paper').trim() || '#fff'); App.newInk(r.r, r.x, r.y); }
+    } catch (e) { toast(e.message); }
+  }
+  function tap(p) {
+    if (S.pick) {
+      S.pick.pts.push(p);
+      if (S.pick.pts.length >= S.pick.n) { const k = S.pick; S.pick = null; App.render(); try { const r = k.done(k.pts); if (r && r.catch) r.catch(e => toast(e.message)); } catch (e) { toast(e.message); } }
+      App.render(); if (SB.UI) SB.UI.refresh(); return;
+    }
+    const t = S.tool;
+    if (t === 'lineSrc') S.lineSrc.push(p);
+    else if (t === 'lineDst') S.lineDst.push(p);
+    else if (t === 'cont') S.contPts.push(p);
+    else if (t === 'shape') { S.shapePts.push(p); Tools.shapeDone(); }
+    else if (t === 'text') Tools.textAt(p);
+    else if (t === 'select' || t === 'selectAdd') { const id = App.hit(p[0], p[1]); if (id) App.select(id, t === 'selectAdd'); else if (t === 'select') App.unselect(); }
+    else if (t === 'open') { const id = App.hit(p[0], p[1]); if (id && SB.Features) SB.Features.openSegment(id); }
+    App.render(); if (SB.UI) SB.UI.refresh();
+  }
+  Tools.attach = function () {
+    const o = overlay();
+    o.addEventListener('pointerdown', e => {
+      if (S.ended || !S.doc) return;
+      o.setPointerCapture(e.pointerId);
+      S.geom = false;
+      if (S.explorer) { toast(_t('히스토리 탐색기를 닫으면 그릴 수 있습니다')); return; }
+      const p = App.toCanvas(e.clientX, e.clientY);
+      if (CONTINUOUS.has(S.tool) && !S.pick) {
+        const st = S.settings;
+        const r = S.tool === 'erase' ? st.eraser.rOut : S.tool === 'modify' ? st.modify.rDraw : S.tool === 'brush' ? st.advas.r : st.brush.rOut;
+        stroke = { tool: S.tool, pts: [[p[0], p[1], 0]], t0: performance.now(), r };
+        livePreview();
+      } else { stroke = null; pressT = p; }
+    });
+    o.addEventListener('pointermove', e => {
+      if (!stroke) return;
+      const evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
+      for (const ev of evs) { const p = App.toCanvas(ev.clientX, ev.clientY); stroke.pts.push([p[0], p[1], performance.now() - stroke.t0]); }
+      livePreview();
+    });
+    const up = e => {
+      if (stroke) strokeEnd();
+      else if (pressT) { const p = pressT; pressT = null; if (e.type === 'pointerup') tap([Math.round(p[0]), Math.round(p[1])]); }
+      App.render();
+    };
+    o.addEventListener('pointerup', up);
+    o.addEventListener('pointercancel', up);
+  };
+})(typeof self !== 'undefined' ? self : this);

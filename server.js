@@ -148,18 +148,16 @@ function createApp(o) {
     if (!chk.ok) err(409, chk.reason === 'queued' ? 'another commit goes first; try again in a moment' : 'unknown or expired approval id', chk.reason === 'queued' ? 'queued' : 'approval');
     if (chk.approval.client !== who) err(409, 'that approval belongs to another instance', 'approval');
     if (chk.approval.rev !== c.rev) { q.advance(); err(409, 'the canvas changed: flip to fetch it first', 'stale'); }
-    const ops = Array.isArray(body.ops) ? body.ops.map(String) : [];
-    const cursor = body.cursor == null ? null : +body.cursor;
-    if (cursor != null) inst.need_(who, 'sync/write', c.id);
+    // actions: history lines and cursor moves ({ cursor: n }: undo / redo) in the order the pad made them
+    const actions = Array.isArray(body.actions) ? body.actions : (body.cursor == null ? [] : [{ cursor: +body.cursor }]).concat(Array.isArray(body.ops) ? body.ops : []);
+    if (actions.length > 20000) err(413, 'too many changes in one commit');
+    const ops = actions.filter(a => typeof a === 'string');
     checkOps(who, c, ops);
     // dry run on a copy: a commit applies whole or not at all
     const trial = H.Canvas.fromJSON(c.toJSON(), store.sources);
-    try {
-      if (cursor != null) trial.setCursor(cursor);
-      for (const op of ops) trial.append(op);
-    } catch (e) { q.advance(); throw new HttpError(e.code === 'canvas-full' ? 409 : 400, e.message, e.code || 'invalid'); }
-    if (cursor != null) c.setCursor(cursor);
-    const lines = ops.map(op => c.append(op, (n, cv, parts) => store.compactStep(n, cv, parts)));
+    const run = (cv, onStep) => actions.map(a => typeof a === 'string' ? cv.append(a, onStep) : (cv.setCursor(+a.cursor), null)).filter(Boolean);
+    try { run(trial); } catch (e) { q.advance(); throw new HttpError(e.code === 'canvas-full' ? 409 : 400, e.message, e.code || 'invalid'); }
+    const lines = run(c, (n, cv, parts) => store.compactStep(n, cv, parts));
     c.rev++; c.status = H.STATUS.COMMITTED;
     q.advance(); // the next approval becomes current
     store.writeTemp(c, H.snapshot(c));
@@ -273,6 +271,15 @@ function createApp(o) {
       feed.emit('canvases', {});
       return send(res, 200, canvasInfo(c));
     }
+    if (route('POST', ['canvases', 'import'])) { // a .skbd / .sbml canvas (the pad decodes it): a new canvas with its timeline
+      inst.need_(who, 'sys/canvas'); const b = await json(req), d = b.doc || err(400, 'doc');
+      for (const [id, text] of Object.entries(d.sources || {})) { if (!SAFE_ID.test(id)) continue; if (id[0] === 'n') store.sources.addText(text); else { store.sources.putText(id, text); store.sources.onAdd(id, text); } }
+      const id = 'c' + Date.now().toString(36) + crypto.randomBytes(2).toString('hex');
+      const c = H.Canvas.fromJSON(Object.assign({}, d.canvas, { id, name: String(d.canvas && d.canvas.name || 'imported').slice(0, 80), status: 0, rev: 0 }), store.sources);
+      try { c.stateAt(c.length); } catch (e) { err(400, 'the imported timeline does not apply: ' + e.message); }
+      c.gen = 1; store.canvases.set(id, c); store.saveCanvas(c); store.writeTemp(c, H.snapshot(c));
+      feed.emit('canvases', {}); return send(res, 200, canvasInfo(c));
+    }
     if (route('POST', ['sources'])) {
       const b = await json(req), out = {};
       for (const id of (b.ids || []).slice(0, 2000)) { if (!SAFE_ID.test(id)) continue; const t = store.sources.textOf(id); if (t) out[id] = t; }
@@ -301,7 +308,8 @@ function createApp(o) {
         inst.need_(who, 'sys/canvas', c.id);
         finalizer.flush(c.id);
         const id = 'c' + Date.now().toString(36) + crypto.randomBytes(2).toString('hex');
-        const nc = c.migrate({ id, name: c.name + ' (cont.)' });
+        const b = await json(req);
+        const nc = c.migrate({ id, name: String(b.name || c.name + ' (cont.)').slice(0, 80), kind: b.kind === 'advas' ? 'advas' : c.kind });
         nc.gen = 1; store.canvases.set(id, nc); store.saveCanvas(nc); store.writeTemp(nc, H.snapshot(nc));
         feed.emit('canvases', {});
         return send(res, 200, canvasInfo(nc));

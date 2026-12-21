@@ -1,0 +1,39 @@
+'use strict';
+// Every menu of the point-and-flip tree builds, has unique ids and stays within its own rules.
+const { test, run, assert } = require('./_lib.js');
+const fs = require('fs'), path = require('path'), vm = require('vm');
+
+test('the menu tree builds for root and for an instance (session mode on / off)', () => {
+  const SB = require('./_dom.js').setup('http://127.0.0.1:1');
+  vm.runInThisContext(fs.readFileSync(path.join(__dirname, '..', 'client', 'menu.js'), 'utf8'), { filename: 'menu.js' });
+  const H = global.SBHistory;
+  SB.S.doc = new H.Canvas({ id: 'c1', w: 800, h: 600 }, SB.Render.sources); SB.S.vdoc = new H.Canvas({ id: 'v' }, SB.Render.sources); SB.S.cid = 'c1';
+  for (const [inst, session, kind, segObj] of [['root', false, 'canvas', null], ['root', true, 'advas', { limit: 0 }], ['mango1234', true, 'canvas', null]]) {
+    SB.Net.inst = inst;
+    SB.S.info = { session, autoFlip: true, caps: ['sync/read', 'sync/write', 'sys/segment', 'sys/canvas', 'sys/destructive'], instance: { id: inst, name: inst, variant: 'integrated', caps: ['sync/read', 'sys/destructive'], password: false } };
+    SB.S.canvases = [{ id: 'c1', name: 'one', kind, segObj, w: 800, h: 600 }];
+    let n = 0;
+    const walk = node => {
+      n++;
+      assert.ok(node.id && node.label != null && node.kind, 'node shape ' + JSON.stringify(node.id));
+      if (node.kind === 'param') { assert.ok(node.param.get() !== undefined || node.param.type === 'text', node.id); node.value(); }
+      if (node.kind === 'change') assert.ok(typeof node.run === 'function', node.id);
+      if (node.kind !== 'sub') return;
+      const items = (typeof node.items === 'function' ? node.items() : node.items).filter(x => !x.when || x.when());
+      const ids = items.map(x => x.id);
+      assert.strictEqual(new Set(ids).size, ids.length, 'unique ids in ' + node.id + ': ' + ids.join(' '));
+      items.forEach(walk);
+    };
+    walk(SB.UI.tree());
+    assert.ok(n > 120, 'a full tree (' + n + ' nodes)');
+  }
+});
+
+test('the built pad is one self-contained html file', () => {
+  const html = require('../build.js').build();
+  assert.ok(!/<script[^>]+src=/.test(html), 'no external scripts');
+  assert.ok(!/<link[^>]+href=/.test(html), 'no external styles');
+  for (const name of ['SBHistory', 'SBWitmed', 'SBShapes', 'SBCalc', 'gas2']) assert.ok(html.includes(name), name);
+});
+
+run(__filename);
