@@ -54,7 +54,7 @@ test('the menu has a vertical navigation bar: home, back and the top-level group
     const src = fs.readFileSync(path.join(__dirname, '..', 'client', 'menu.js'), 'utf8');
     vm.runInThisContext(src, { filename: 'menu.js' }); // menu.js again, with the recording h
     const box = { id: 'side', classList: { contains: () => false }, replaceChildren(...c) { this.kids = asDom(c); } };
-    global.document = new Proxy(global.document, { get: (t, key) => key === 'getElementById' ? (id => id === 'side' ? box : t.getElementById(id)) : t[key] });
+    global.document = new Proxy(global.document, { get: (t, key) => key === 'getElementById' ? (id => id === 'side' ? box : id === 'leftbar' ? null : t.getElementById(id)) : t[key] });
     SB.S.settings.variant = 'dedicated';
     SB.UI.refresh();
     const nav = made.find(n => n.attrs.class === 'menunav');
@@ -82,7 +82,7 @@ test('screen-edge bars: left menu buttons (top-level groups), bottom tool bar (a
     assert.deepStrictEqual(stray(boxes.leftbar.kids), [], 'left bar children are elements, not text');
     assert.deepStrictEqual(stray(boxes.toolbar.kids), [], 'tool bar children are elements, not text');
     const left = boxes.leftbar.kids.filter(b => b.tag === 'button').map(label);
-    assert.strictEqual(left[0], '메뉴');
+    assert.deepStrictEqual(left.slice(0, 2), ['메뉴 홈', '뒤로']);
     for (const g of ['그리기', '그림 도구', '캔버스 / 세그먼트', '뷰포트', '교환', '계산', '설정']) assert.ok(left.includes(g), g);
     assert.deepStrictEqual(boxes.toolbar.kids.map(label), ['그리기', '지우개', 'segObj 열기', '가상 세그먼트']);
     SB.S.canvases = [{ id: 'c1', name: 'one', kind: 'advas', w: 800, h: 600 }];
@@ -91,14 +91,14 @@ test('screen-edge bars: left menu buttons (top-level groups), bottom tool bar (a
     assert.deepStrictEqual(boxes.toolbar.kids.map(label), ['그리기', '지우개', 'advas 브러시', 'segObj 열기', '가상 세그먼트']);
     SB.S.settings.variant = 'dedicated'; // the menu is the side screen: no menu toggle on the bar
     SB.UI.bars();
-    assert.deepStrictEqual(stray(boxes.leftbar.kids), [], 'side-screen layout: no "null" left where the menu button would be');
-    assert.ok(!boxes.leftbar.kids.filter(b => b.tag === 'button').map(label).includes('메뉴'));
-    assert.strictEqual(boxes.leftbar.kids.filter(b => b.tag === 'button').length, 8, 'back, then one button per top-level group');
+    assert.deepStrictEqual(stray(boxes.leftbar.kids), []);
+    assert.deepStrictEqual(boxes.leftbar.kids.filter(b => b.tag === 'button').map(label).slice(0, 2), ['메뉴 홈', '뒤로'], 'the side screen too: home and back');
+    assert.strictEqual(boxes.leftbar.kids.filter(b => b.tag === 'button').length, 9, 'home, back, then one button per top-level group');
   } finally { SB.util.h = realH; global.document = base; }
 });
 
 test('the left bar has a back button: back to the previous menu, off at the top; the groups stay the top-level ones', () => {
-  const SB = global.SB, UI = SB.UI;
+  const SB = global.SB;
   const made = [], realH = SB.util.h;
   SB.util.h = (tag, attrs, ...kids) => { const n = { tag, attrs: attrs || {}, kids: kids.flat().filter(x => x != null && x !== false), append() {}, addEventListener() {}, replaceChildren(...c) { this.kids = asDom(c); } }; made.push(n); return n; };
   const boxes = {};
@@ -107,15 +107,17 @@ test('the left bar has a back button: back to the previous menu, off at the top;
   global.document = new Proxy(base, { get: (t, key) => key === 'getElementById' ? (id => boxes[id] || t.getElementById(id)) : t[key] });
   try {
     vm.runInThisContext(fs.readFileSync(path.join(__dirname, '..', 'client', 'menu.js'), 'utf8'), { filename: 'menu.js' });
-    const label = b => b.kids[1].kids[0];
+    const UI = SB.UI, label = b => b.kids[1].kids[0];
     const backBtn = () => boxes.leftbar.kids.find(b => b.tag === 'button' && label(b) === '뒤로');
-    const groups = () => boxes.leftbar.kids.filter(b => b.tag === 'button' && !['메뉴', '뒤로'].includes(label(b))).map(label);
+    const groups = () => boxes.leftbar.kids.filter(b => b.tag === 'button' && !['메뉴 홈', '뒤로'].includes(label(b))).map(label);
     SB.S.settings.variant = 'integrated'; SB.S.canvases = [{ id: 'c1', name: 'one', kind: 'canvas', w: 800, h: 600 }];
     UI.reset(); UI.bars();
-    assert.deepStrictEqual(boxes.leftbar.kids.filter(b => b.tag === 'button').slice(0, 2).map(label), ['메뉴', '뒤로']);
+    assert.deepStrictEqual(boxes.leftbar.kids.filter(b => b.tag === 'button').slice(0, 2).map(label), ['메뉴 홈', '뒤로']);
     assert.ok(backBtn().attrs.disabled, 'nothing to go back to at the top menu');
     const top = groups();
     UI.openGroup('m-draw'); UI.bars();
+    assert.ok(made.some(n => n.attrs.class === 'menuwrap'), 'the menu panel was drawn');
+    assert.ok(!made.some(n => n.attrs.class === 'menunav'), 'the panel beside the left bar has no second navigation bar');
     assert.ok(!backBtn().attrs.disabled, 'inside a group: back is on');
     assert.deepStrictEqual(groups(), top, 'inside a group the bar still shows the top-level groups');
     UI.openAt({ id: 'm-brush', kind: 'sub' }); // two levels down (그리기 › 브러시 설정)

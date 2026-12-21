@@ -268,7 +268,9 @@
     const n = current(), items = itemsOf(n), pg = pages(items);
     M.page = Math.max(0, Math.min(M.page, pg.length - 1));
     const menu = h('div', { class: 'menu' });
-    el.replaceChildren(h('div', { class: 'menuwrap' }, navBar(), menu));
+    // the left screen-edge bar already holds home, back and the top-level groups right beside the panel, so the panel
+    // keeps its own navigation bar only where there is no such bar
+    el.replaceChildren(h('div', { class: 'menuwrap' }, document.getElementById('leftbar') ? null : navBar(), menu));
     menu.append(h('div', { class: 'crumb' },
       M.stack.length > 1 || M.param ? h('button', { onclick: () => { if (M.param) M.param = null; else { M.stack.pop(); M.page = 0; } M.zoom = null; UI.refresh(); } }, '◀') : null,
       h('b', null, M.stack.map(x => x.label).join(' › ')),
@@ -334,8 +336,9 @@
     M.stack = path ? (n.kind === 'sub' ? path : path.slice(0, -1)) : (n.kind === 'sub' ? [M.stack[0], n] : [M.stack[0]]);
     M.stack.forEach(register); M.page = 0; M.zoom = null; M.param = n.kind === 'param' ? n : null; UI.refresh();
   };
-  /* the screen-edge bars: on the left, a vertical menu button bar (the menu, then each top-level group: it opens the
-     menu there, in the popup or in the side screen); along the bottom, a horizontal tool bar for the tools used most:
+  /* the screen-edge bars: on the left, a vertical menu button bar (menu home, back, then each top-level group); the menu
+     it picks opens as a vertical panel right beside it (the menu panel, or the side screen in local-cached / dedicated,
+     which sits there too); along the bottom, a horizontal tool bar for the tools used most:
      draw, erase, the advas brush (advas canvases only), open segObj and the virtual segment toggle */
   UI.openGroup = function (id) {
     current(); const top = M.stack[0], g = itemsOf(top).find(x => x.id === id); if (!g) return; // the top-level groups, from any depth
@@ -350,7 +353,11 @@
     if (left) {
       current(); const top = M.stack[0], pop = container().id === 'menuPop', open = !pop || !document.getElementById('menuPop').classList.contains('hidden');
       fill(left,
-        pop ? barBtn('☰', _t('메뉴'), open && M.stack.length === 1, () => { M.stack = [top]; M.param = null; M.zoom = null; UI.toggleMenu(); }) : null,
+        barBtn('⌂', _t('메뉴 홈'), open && M.stack.length === 1 && !M.param, () => {
+          const home = open && M.stack.length === 1 && !M.param;
+          M.stack = [top]; M.page = 0; M.param = null; M.zoom = null;
+          if (pop) UI.toggleMenu(!home); else UI.refresh(); // the panel: home again closes it; the side screen stays
+        }),
         barBtn('◀', _t('뒤로'), false, () => UI.back(), _t('이전 메뉴로 돌아가기'), !UI.canBack()),
         h('div', { class: 'sep' }),
         itemsOf(top).filter(x => x.kind === 'sub').map(g => barBtn(g.icon || '•', g.label, open && M.stack[1] && M.stack[1].id === g.id, () => UI.openGroup(g.id))));
