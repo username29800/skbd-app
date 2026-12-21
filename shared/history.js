@@ -341,7 +341,9 @@
     const st = c.state();
     return { canvas: c.id, rev: c.rev, w: st.w, h: st.h, order: st.order, segs: st.segs, last: st.last, status: c.status };
   }
+  /** the drawing order: segObj segments always on top (their own z-order kept among themselves), the rest below in theirs */
+  const displayOrder = (st, isTop) => st.order.filter(id => !isTop(id, st.segs[id])).concat(st.order.filter(id => isTop(id, st.segs[id])));
   const newSegId = () => 's' + Date.now().toString(36) + Math.floor(Math.random() * 46656).toString(36).padStart(3, '0');
 
-  return { COLOR_RE, LIMITS, STATUS, COMPACT_STEPS, OPS, SEG_RE, SBError, parseLine, formatLine, stripId, Sources, recipeInputs, apply, cloneState, emptyState, Canvas, snapshot, newSegId };
+  return { COLOR_RE, LIMITS, STATUS, COMPACT_STEPS, OPS, SEG_RE, SBError, parseLine, formatLine, stripId, Sources, recipeInputs, apply, cloneState, emptyState, Canvas, snapshot, newSegId, displayOrder };
 });

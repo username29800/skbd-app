@@ -117,6 +117,16 @@ test('canvas resize goes through the history (CSZ with a temporary segment id)',
   assert.deepStrictEqual([App.state().w, App.state().h], [2000, 1200]);
 });
 
+test('a tap picks a segObj before any raster drawn over it (segObj always on top)', async () => {
+  const S = SB.S, App = SB.App, C = global.SBCodec;
+  const o = App.newId(), r = App.newId(), big = global.SBRaster.filled(300, 300, [0, 0, 0, 255]);
+  App.op('main', o, 'NEW', [900, 900, 64, 64, { t: 'o', mime: 'text/plain', name: 'n.txt', role: 'segobj', data: C.utf8.encode('x') }]);
+  App.op('main', r, 'NEW', [850, 850, 300, 300, big]); // later, so above it in z-order
+  assert.strictEqual(App.hit(910, 910), o);
+  assert.strictEqual(App.hit(1100, 1100), r);
+  App.clear(); void S;
+});
+
 test('.skbd encode / decode round trip of a canvas document', async () => {
   const X = SB.Exchange;
   const d = await X.canvasDoc();

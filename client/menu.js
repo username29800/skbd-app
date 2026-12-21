@@ -108,7 +108,7 @@
           chg('segDup', 'duplicate segment', '⧉', _t('복제할 위치(좌측 상단)를 찍습니다'), () => F().segDup()),
           chg('segMerge', 'merge segments', '⊕', _t('선택한 세그먼트들을 첫 번째 선택에 합칩니다'), () => F().segMerge()),
           chg('segSub', 'subtract segments', '⊖', _t('첫 번째 선택에서 나머지와 겹치는 부분을 지웁니다'), () => F().segSubtract()),
-          chg('segTop', 'put segment on top', '⤒', _t('맨 위로'), () => F().segOrder('top')), chg('segBottom', 'put segment on bottom', '⤓', _t('맨 아래로'), () => F().segOrder('bottom')),
+          chg('segTop', 'put segment on top', '⤒', _t('맨 위로 (segObj는 늘 래스터 위, segObj끼리 순서만 바뀜)'), () => F().segOrder('top')), chg('segBottom', 'put segment on bottom', '⤓', _t('맨 아래로 (segObj는 늘 래스터 위, segObj끼리 순서만 바뀜)'), () => F().segOrder('bottom')),
           chg('segSnip', 'save segment as snippet', '✂', _t('선택한 세그먼트를 스니펫으로 저장합니다'), () => F().segToSnippet()),
           chg('snipLoad', 'load snippet as segment', '📥', _t('스니펫을 골라 위치를 찍습니다'), () => F().snippetLoad()),
         ]),
