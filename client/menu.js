@@ -1,9 +1,10 @@
 /* sboard pad: the point-and-flip menu, quiver (quick function history) and the top bar.
  *
- * Menus are tiles (square, or wide rectangles): at most 8 slots a page; more are reached through the scroll areas above
- * and below. Choosing an entry that changes the canvas / a segment / a snippet directly first enlarges it to half the
- * menu area, in the middle, with its description: tap it again to run it, anywhere else to go back. Moving between
- * menus, changing a parameter and entries that only run a function (no tool) run at once. */
+ * The menu is a list of wide horizontal entries (for an input end used without looking at a screen). A group is a
+ * dropdown: unfolded, its entries come right under its anchor in the same panel; the margins above and below the list
+ * scroll it. Choosing an entry that changes the canvas / a segment / a snippet directly first enlarges it in the middle
+ * of the menu area, with its description: tap it again to run it, anywhere else to go back. Folding and unfolding,
+ * changing a parameter and entries that only run a function (no tool) run at once. */
 (function (root) {
   'use strict';
   const SB = root.SB, S = SB.S, App = SB.App, Tools = SB.Tools, { h, fill, toast } = SB.util;
@@ -187,18 +188,17 @@
   UI.tree = tree;
 
   /* ---------------- the menu engine ---------------- */
-  const SLOTS = 8;
-  const M = { stack: [], page: 0, zoom: null, param: null };
+  /* A list menu for an input end with no screen of its own to look at: every entry is a wide horizontal rectangle (icon,
+     label, value at the right end). A group is a dropdown: its anchor entry folds and unfolds, and when unfolded its
+     entries come right under it, in the same panel, indented one step (groups inside groups the same way). The top and
+     bottom margins of the panel scroll the list. M.stack is the panel's root: [top menu] (home) or [top menu, group]
+     (a top-level group picked on the left bar); M.open lists the unfolded dropdowns, newest last. */
+  const M = { stack: [], open: [], zoom: null, param: null, scroll: 0 };
   const itemsOf = n => (typeof n.items === 'function' ? n.items() : n.items || []).filter(x => !x.when || x.when());
   const registry = new Map();
   function register(n) { if (!n || registry.has(n.id)) return; registry.set(n.id, n); if (Array.isArray(n.items)) n.items.forEach(register); }
   UI.fn = id => registry.get(id);
   function current() { if (!M.stack.length) { const t = tree(); register(t); M.stack = [t]; } return M.stack[M.stack.length - 1]; }
-  function pages(items) {
-    const out = [[]]; let used = 0;
-    for (const it of items) { const w = it.wide ? 2 : 1; if (used + w > SLOTS) { out.push([]); used = 0; } out[out.length - 1].push(it); used += w; }
-    return out;
-  }
   function container() {
     const side = ['local-cached', 'dedicated'].includes(App.variant());
     return document.getElementById(side ? 'side' : 'menuPop');
@@ -215,8 +215,26 @@
     document.getElementById('bMenu').classList.toggle('hidden', side);
     App.resize();
   };
+  const isOpen = n => M.open.includes(n.id);
+  /** a dropdown anchor pressed: unfold it (its entries under it), or fold it and every dropdown inside it */
+  UI.toggleOpen = function (n, on) {
+    const was = isOpen(n);
+    if (on === undefined ? was : !on) { const inside = new Set(flatten(itemsOf(n), 1).map(x => x.n.id)); M.open = M.open.filter(id => id !== n.id && !inside.has(id)); }
+    else if (!was) { M.open.push(n.id); register(n); }
+    M.zoom = null; UI.refresh();
+  };
+  /** the panel's entries in order: { n, depth }, a dropdown's entries right after it when it is unfolded */
+  function flatten(items, depth) {
+    const out = [];
+    for (const n of items) {
+      out.push({ n, depth });
+      if (n.kind === 'sub' && isOpen(n)) { let kids = []; try { kids = itemsOf(n); } catch (e) { kids = []; } out.push(...flatten(kids, depth + 1)); }
+    }
+    return out;
+  }
+  UI.entries = () => flatten(itemsOf(current()), 0).map(e => ({ id: e.n.id, label: e.n.label, kind: e.n.kind, depth: e.depth, open: e.n.kind === 'sub' ? isOpen(e.n) : undefined }));
   function choose(n) {
-    if (n.kind === 'sub') { M.stack.push(n); M.page = 0; M.zoom = null; M.param = null; register(n); return UI.refresh(); }
+    if (n.kind === 'sub') return UI.toggleOpen(n);
     if (n.kind === 'param') { M.param = n; return UI.refresh(); }
     if (n.kind === 'change' && M.zoom !== n) { M.zoom = n; return UI.refresh(); }
     M.zoom = null;
@@ -233,9 +251,13 @@
     UI.refresh();
   }
   const AREA_OF = { 'm-draw': 'draw', 'm-tools': 'tools', 'm-cs': 'segment', 'm-vp': 'viewport', 'm-x': 'exchange', 'm-calc': 'calc' };
-  function tile(n, cur) {
-    const t = h('div', { class: 'tile' + (n.wide ? ' wide' : '') + (cur ? ' cur' : '') + (n.kind === 'change' ? ' act' : '') },
-      h('div', { class: 'ic' }, n.icon || '•'), h('div', null, n.label), n.value ? h('div', { class: 'v' }, n.value()) : null);
+  /** one entry: a wide rectangle; a dropdown anchor shows ▸ (folded) or ▾ (unfolded) */
+  function entry(n, depth, cur) {
+    const sub = n.kind === 'sub';
+    let v = ''; try { v = n.value ? n.value() : ''; } catch (e) { v = ''; }
+    const t = h('div', { class: 'entry' + (sub ? ' anchor' : '') + (sub && isOpen(n) ? ' open' : '') + (cur ? ' cur' : '') + (n.kind === 'change' ? ' act' : ''), style: depth ? `margin-left:${Math.min(depth, 4) * 16}px` : null },
+      h('span', { class: 'ic' }, n.icon || '•'), h('span', { class: 'lb' }, n.label), v ? h('span', { class: 'v' }, v) : null,
+      sub ? h('span', { class: 'dd' }, isOpen(n) ? '▾' : '▸') : null);
     t.addEventListener('click', e => { e.stopPropagation(); choose(n); });
     return t;
   }
@@ -252,8 +274,8 @@
     } else if (p.type === 'bool') {
       box.append(h('div', { class: 'row' }, h('button', { class: p.get() ? 'on' : '', onclick: () => { p.set(true); UI.refresh(); } }, _t('켬')), h('button', { class: !p.get() ? 'on' : '', onclick: () => { p.set(false); UI.refresh(); } }, _t('끔'))));
     } else if (p.type === 'choice') {
-      const g = h('div', { class: 'grid', style: 'grid-auto-rows:minmax(44px,auto)' });
-      for (const [v, label] of p.choices()) g.append(h('div', { class: 'tile' + (p.get() === v ? ' cur' : ''), onclick: () => { p.set(v); UI.refresh(); } }, label));
+      const g = h('div', { class: 'list' });
+      for (const [v, label] of p.choices()) g.append(h('div', { class: 'entry' + (p.get() === v ? ' cur' : ''), onclick: () => { p.set(v); UI.refresh(); } }, h('span', { class: 'lb' }, label)));
       box.append(g);
     } else {
       box.append(h('button', { onclick: async () => { const v = await SB.dialog.askText(n.label, p.get() || ''); if (v != null) { p.set(v.trim()); UI.refresh(); } } }, _t('바꾸기')));
@@ -265,36 +287,45 @@
   UI.refresh = function () {
     const el = container(); if (!el) return;
     if (el.id === 'menuPop' && el.classList.contains('hidden')) { UI.quiver(); UI.status(); return; }
-    const n = current(), items = itemsOf(n), pg = pages(items);
-    M.page = Math.max(0, Math.min(M.page, pg.length - 1));
+    const n = current();
     const menu = h('div', { class: 'menu' });
     // the left screen-edge bar already holds home, back and the top-level groups right beside the panel, so the panel
     // keeps its own navigation bar only where there is no such bar
     el.replaceChildren(h('div', { class: 'menuwrap' }, document.getElementById('leftbar') ? null : navBar(), menu));
     menu.append(h('div', { class: 'crumb' },
-      M.stack.length > 1 || M.param ? h('button', { onclick: () => { if (M.param) M.param = null; else { M.stack.pop(); M.page = 0; } M.zoom = null; UI.refresh(); } }, '◀') : null,
-      h('b', null, M.stack.map(x => x.label).join(' › ')),
+      UI.canBack() ? h('button', { onclick: () => UI.back() }, '◀') : null,
+      h('b', null, M.stack.map(x => x.label).join(' › ') + (M.param ? ' › ' + M.param.label : '')),
       el.id === 'menuPop' ? h('button', { onclick: () => UI.toggleMenu(false) }, '✕') : null));
     if (M.param) { menu.append(paramView(M.param)); UI.quiver(); UI.status(); return; }
     const area = h('div', { class: 'area' });
-    const up = h('div', { class: 'scroll' + (M.page > 0 ? ' live' : ''), onclick: () => { if (M.page > 0) { M.page--; UI.refresh(); } } }, M.page > 0 ? '▲' : '');
-    const down = h('div', { class: 'scroll' + (M.page < pg.length - 1 ? ' live' : ''), onclick: () => { if (M.page < pg.length - 1) { M.page++; UI.refresh(); } } }, M.page < pg.length - 1 ? `▼ ${M.page + 1}/${pg.length}` : (pg.length > 1 ? `${M.page + 1}/${pg.length}` : ''));
-    const grid = h('div', { class: 'grid' });
-    for (const it of pg[M.page]) grid.append(tile(it, it.cur && it.cur()));
-    area.append(up, grid, down);
+    const list = h('div', { class: 'list' });
+    for (const { n: it, depth } of flatten(itemsOf(n), 0)) { let cur = false; try { cur = !!(it.cur && it.cur()); } catch (e) { cur = false; } list.append(entry(it, depth, cur)); }
+    // the margins above and below the list scroll it (a page less a little, so an entry stays in view)
+    const scrollBy = d => { const step = Math.max(40, (list.clientHeight || 0) * 0.8); list.scrollTop = Math.max(0, (list.scrollTop || 0) + d * step); M.scroll = list.scrollTop; marks(); };
+    const up = h('div', { class: 'scroll', title: _t('위로 스크롤'), onclick: () => scrollBy(-1) }), down = h('div', { class: 'scroll', title: _t('아래로 스크롤'), onclick: () => scrollBy(1) });
+    const marks = () => {
+      const top = (list.scrollTop || 0) > 0, more = (list.scrollTop || 0) + (list.clientHeight || 0) < (list.scrollHeight || 0) - 1;
+      up.className = 'scroll' + (top ? ' live' : ''); up.textContent = top ? '▲' : '';
+      down.className = 'scroll' + (more ? ' live' : ''); down.textContent = more ? '▼' : '';
+    };
+    list.addEventListener('scroll', () => { M.scroll = list.scrollTop; marks(); });
+    area.append(up, list, down);
     if (M.zoom) {
-      const z = M.zoom, zt = h('div', { class: 'tile' }, h('div', { class: 'ic' }, z.icon || '•'), h('div', null, z.label), h('div', { class: 'd' }, z.desc || ''), h('div', { class: 'd' }, _t('한 번 더 누르면 실행')));
+      const z = M.zoom, zt = h('div', { class: 'entry big' }, h('span', { class: 'ic' }, z.icon || '•'), h('span', { class: 'lb' }, z.label, h('small', null, z.desc || ''), h('small', null, _t('한 번 더 누르면 실행'))));
       zt.addEventListener('click', e => { e.stopPropagation(); M.zoom = null; run(z); });
       area.append(h('div', { class: 'zoom', onclick: () => { M.zoom = null; UI.refresh(); } }, zt));
     }
     menu.append(area);
+    list.scrollTop = M.scroll || 0; // the list keeps its place when it is drawn again (an entry pressed, a dropdown opened)
+    setTimeout(() => { list.scrollTop = M.scroll || 0; marks(); }, 0);
+    marks();
     UI.quiver(); UI.status();
   };
   /* the vertical navigation bar on the menu's left: home (the top menu), back, then the top-level groups; the group the
      menu is in is marked. Moving between menus runs at once (no enlarged confirmation). */
   function navBar() {
     const top = M.stack[0], groups = itemsOf(top).filter(x => x.kind === 'sub'), inGroup = M.stack[1] && M.stack[1].id;
-    const go = stack => { M.stack = stack; M.page = 0; M.zoom = null; M.param = null; stack.forEach(register); UI.refresh(); };
+    const go = stack => { M.stack = stack; M.open = []; M.scroll = 0; M.zoom = null; M.param = null; stack.forEach(register); UI.refresh(); };
     const btn = (icon, title, cur, fn, off) => h('button', { class: 'nav' + (cur ? ' on' : ''), title, disabled: off ? true : null, onclick: e => { e.stopPropagation(); fn(); } }, h('span', { class: 'ic' }, icon), h('span', { class: 'lb' }, title));
     return h('div', { class: 'menunav' },
       btn('⌂', _t('처음'), M.stack.length === 1 && !M.param, () => go([top])),
@@ -304,15 +335,18 @@
   }
   /* 뒤로: out of a parameter screen, else up to the previous menu. Shared by the menu's own navigation bar and the
      left screen-edge bar; from that bar a closed popup menu opens at the menu it went back to. */
-  UI.canBack = () => !!M.param || M.stack.length > 1;
+  /* 뒤로: out of a parameter screen; else the dropdown unfolded last folds; else up from a group to home */
+  UI.canBack = () => !!M.param || M.open.length > 0 || M.stack.length > 1;
   UI.back = function () {
     if (!UI.canBack()) return;
     M.zoom = null;
-    if (M.param) M.param = null; else { M.stack = M.stack.slice(0, -1); M.page = 0; M.stack.forEach(register); }
+    if (M.param) M.param = null;
+    else if (M.open.length) M.open = M.open.slice(0, -1);
+    else { M.stack = M.stack.slice(0, -1); M.scroll = 0; M.stack.forEach(register); }
     const pop = container().id === 'menuPop', el = document.getElementById('menuPop');
     if (pop && el && el.classList.contains('hidden')) UI.toggleMenu(true); else UI.refresh();
   };
-  UI.reset = () => { M.stack = []; M.page = 0; M.zoom = null; M.param = null; registry.clear(); };
+  UI.reset = () => { M.stack = []; M.open = []; M.scroll = 0; M.zoom = null; M.param = null; registry.clear(); };
 
   /* ---------------- quiver: quick function history ---------------- */
   const AREAS = [['draw', _t('그림')], ['tools', _t('그림 도구')], ['segment', _t('캔버스/세그먼트')], ['viewport', _t('뷰포트')], ['exchange', _t('교환')], ['calc', _t('계산')]];
@@ -332,9 +366,12 @@
   }
   UI.openAt = function (n) {
     if (container().id === 'menuPop') UI.toggleMenu(true);
-    current(); const path = pathTo(M.stack[0], n.id); // keep the way down from the top menu, so 뒤로 climbs it
-    M.stack = path ? (n.kind === 'sub' ? path : path.slice(0, -1)) : (n.kind === 'sub' ? [M.stack[0], n] : [M.stack[0]]);
-    M.stack.forEach(register); M.page = 0; M.zoom = null; M.param = n.kind === 'param' ? n : null; UI.refresh();
+    current(); const top = M.stack[0], path = pathTo(top, n.id) || [top, n];
+    // the panel's root is the top-level group on the way; the dropdowns below it, down to n, unfold (뒤로 folds them again)
+    const menus = (n.kind === 'sub' ? path : path.slice(0, -1)).slice(1);
+    M.stack = menus.length ? [top, menus[0]] : [top];
+    M.open = menus.slice(1).map(x => x.id);
+    M.stack.forEach(register); menus.forEach(register); M.scroll = 0; M.zoom = null; M.param = n.kind === 'param' ? n : null; UI.refresh();
   };
   /* the screen-edge bars: on the left, a vertical menu button bar (menu home, back, then each top-level group); the menu
      it picks opens as a vertical panel right beside it (the menu panel, or the side screen in local-cached / dedicated,
@@ -344,7 +381,7 @@
     current(); const top = M.stack[0], g = itemsOf(top).find(x => x.id === id); if (!g) return; // the top-level groups, from any depth
     const pop = container().id === 'menuPop', open = pop && !document.getElementById('menuPop').classList.contains('hidden');
     if (open && M.stack[1] && M.stack[1].id === id && !M.param) { UI.toggleMenu(false); return; } // its own button again: closes the popup
-    M.stack = [top, g]; M.page = 0; M.zoom = null; M.param = null; register(g);
+    M.stack = [top, g]; M.open = []; M.scroll = 0; M.zoom = null; M.param = null; register(g);
     if (pop) UI.toggleMenu(true); else UI.refresh();
   };
   const barBtn = (icon, label, on, fn, title, off) => h('button', { class: on ? 'on' : '', title: title || label, disabled: off ? true : null, onclick: e => { e.stopPropagation(); fn(); } }, h('span', { class: 'ic' }, icon), h('span', { class: 'lb' }, label));
@@ -355,7 +392,7 @@
       fill(left,
         barBtn('⌂', _t('메뉴 홈'), open && M.stack.length === 1 && !M.param, () => {
           const home = open && M.stack.length === 1 && !M.param;
-          M.stack = [top]; M.page = 0; M.param = null; M.zoom = null;
+          M.stack = [top]; M.open = []; M.scroll = 0; M.param = null; M.zoom = null;
           if (pop) UI.toggleMenu(!home); else UI.refresh(); // the panel: home again closes it; the side screen stays
         }),
         barBtn('◀', _t('뒤로'), false, () => UI.back(), _t('이전 메뉴로 돌아가기'), !UI.canBack()),
