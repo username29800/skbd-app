@@ -118,6 +118,7 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
 #witmed .mk { background: rgba(240,140,0,.45); }
 #witmed .acl { position: absolute; background: var(--wm-bg, #1e1f22); border: 1px solid rgba(127,127,127,.5); z-index: 2; }
 #witmed .acl div.sel { background: var(--accent); color: #fff; }
+#witmed .acl.in { outline: 2px solid var(--accent); }
 #witmed .measure { position: absolute; visibility: hidden; white-space: pre; }
 #witmed input.tf { margin: 4px; font: inherit; }
 /* ---- display (output end) ---- */
@@ -1769,10 +1770,12 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
  *   windowed mode     a window at the cursor (its top-left corner, or another corner when the screen edge is near), active at once,
  *     active          free input; Ctrl+p/n/f/b/a/e move (previous / next row, forward / back a column, line start / end);
  *                     the escape pattern alone on a line + Enter removes that line and lets the window out to standby;
- *                     completion from the keyword history buffer (words typed in this session + the words within 1 kB
- *                     around the cursor; a word is a run of word characters, see isWordAt): none chosen at first, Tab the previous
- *                     suggestion, Enter the next, Backspace types the chosen one (before Tab / Enter chose one, Backspace
- *                     deletes as usual); Shift+Enter or Mod(Ctrl/Alt/Super)+Enter a new line past it; Esc hides the list
+ *                     completion from the keyword history buffer while the window is active (words typed in this session
+ *                     + the words within 1 kB before and after the cursor; a word is a run of word characters, see
+ *                     isWordAt): the list shows under the cursor; Enter goes into it (the first suggestion chosen), then
+ *                     e the previous suggestion, f the next, d types the chosen one; Backspace leaves the list, Enter
+ *                     leaves it and types a new line, any other key leaves it and does what it does; Shift+Enter or
+ *                     Mod(Ctrl/Alt/Super)+Enter a new line past the completion; Esc hides the list (until the text changes)
  *     standby         one-stroke keys i a f r b d s l p e c D S O N Q (below); arrows, 0 and - still move the document cursor;
  *                     f (chained search) moves the cursor to what it finds and hides the window until Esc or Shift+F
  *                     (shown again at the cursor), hjkl 0 - moving the cursor meanwhile; it does not wrap around
@@ -1789,13 +1792,16 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
  * duplicate r s d w q hjkl0-, standby i a f r b d s p e c l q n o and a one-shot Shift, the chained search f Shift+F
  * hjkl0-, the active window and a prompt the switch between key code mode (keys typed straight in) and text field mode
  * (a text field at the top: a touch keyboard types there as in any field; Enter puts the line in the window, or answers
- * the prompt), Tab, Enter, Mod+Enter, Backspace, Esc, the arrows, Ctrl+A and Ctrl+E.
+ * the prompt), Tab, Enter (labelled ⏎ 목록 while there are suggestions), Shift+Enter, Mod+Enter, Backspace, Esc, the arrows,
+ * Ctrl+A and Ctrl+E; inside the suggestion list e d f (previous, type, next), Backspace (leave), Enter (leave + new line), Esc.
  * One cell's geometry comes from an invisible run of 320 characters on the screen, measured again when the window's size
  * changes and at a render 400 ms after the last time.
  * The model (Model) is DOM-free and runs in node (test/witmed.test.js). Browser: window.SBWitmed; node: module.exports.
  */
 (function (root) {
   'use strict';
+  /* UI text: the page's _t when there is one (looked up when used), else {0} {1} … filled in place (node) */
+  const _t = function (s) { const g = root._t || (typeof globalThis !== 'undefined' && globalThis._t); if (g) return g.apply(null, arguments); const a = arguments; return String(s).replace(/\{(\d+)\}/g, (m, i) => a[+i + 1] == null ? m : a[+i + 1]); };
   const TEXTUAL = ['text', 'markdown', 'xml', 'data'];
   const DEFAULTS = { w: 40, h: 8, esc: '.' };
   const LIMITS = { wMin: 4, wMax: 240, hMin: 1, hMax: 120 };
@@ -2111,7 +2117,7 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
       const prefix = this.acPrefix(), items = prefix ? suggestions(prefix, this.history, this.docWords()) : [];
       return (this.ac = items.length ? { prefix, items, i: -1, r: w.r, c: w.c, line: w.lines[w.r] } : null);
     }
-    /** Backspace on a chosen suggestion: the rest of the word typed */
+    /** d in the list: the rest of the chosen word typed */
     acAccept() {
       const a = this.ac, x = a.items[a.i];
       this.winInsert(x.slice(a.prefix.length)); this.noteWord(x);
@@ -2136,7 +2142,12 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
       if (this.mode === 'del') return [K('x'), K('d'), K('q'), S('Enter', '⏎')].concat(moves);
       if (this.mode === 'dup') return ['r', 's', 'd', 'w', 'q'].map(K).concat(moves);
       const w = this.win;
-      if (w.state === 'active') return edit;
+      if (w.state === 'active') {
+        const ac = this.suggest();
+        if (ac && ac.inList) return [S('e', _t('e 이전')), S('f', _t('f 다음')), S('d', _t('d 입력')), S('Backspace', _t('⌫ 나가기')), S('Enter', _t('⏎ 줄바꿈')), S('Escape', 'Esc')];
+        const enter = ac ? S('Enter', _t('⏎ 목록')) : S('Enter', '⏎');
+        return [edit[0], edit[1], enter, { key: 'Enter', label: 'Shift+⏎', mods: { shift: true } }].concat(edit.slice(3));
+      }
       if (w.hidden) return [K('f'), S('F', 'Shift+F')].concat(moves);
       return ['i', 'a', 'f', 'r', 'b', 'd', 's', 'p', 'e', 'c', 'l', 'q', 'n', 'o'].map(k => K(shift ? k.toUpperCase() : k)).concat([{ action: 'shift', on: !!shift }]);
     }
@@ -2390,7 +2401,7 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
     applySettings(s) { this.settings = s; if (this.host.saveSettings) this.host.saveSettings(s); if (this.win) { this.shape(); this.winScroll(); } }
     activeKey(k, m) {
       const w = this.win, line = () => w.lines[w.r];
-      if (k === 'Enter' && (m.ctrl || m.alt || m.meta)) { this.ac = null; return this.activeEnter(); } // Mod+Enter: a new line past the suggestions
+      if (k === 'Enter' && (m.shift || m.ctrl || m.alt || m.meta)) { this.ac = null; return this.activeEnter(); } // Shift / Mod+Enter: a new line past the completion
       if (m.ctrl && !m.alt) { // Emacs / Bash-style movement
         const c = k.toLowerCase();
         if (c === 'p') { if (w.r > 0) { w.r--; w.c = Math.min(w.c, line().length); } return true; }
@@ -2403,12 +2414,17 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
       }
       if (m.alt) return false;
       const ac = this.suggest();
-      if (ac && line() !== w.esc && !(k === 'Enter' && m.shift)) { // the suggestion list: Tab previous, Enter next, Backspace types the chosen one, Esc hides it; Shift+Enter is Enter without it
-        if (k === 'Tab') { ac.i = ac.i <= 0 ? ac.items.length - 1 : ac.i - 1; return true; }
-        if (k === 'Enter') { ac.i = (ac.i + 1) % ac.items.length; return true; }
-        if (k === 'Backspace' && ac.i >= 0) { this.acAccept(); return true; }
+      if (ac && ac.inList) { // in the suggestion list: e previous, f next, d types the chosen one; Backspace leaves; Enter leaves + a new line
+        const n = ac.items.length;
+        if (k === 'e') { ac.i = (ac.i - 1 + n) % n; return true; }
+        if (k === 'f') { ac.i = (ac.i + 1) % n; return true; }
+        if (k === 'd') { this.acAccept(); this.ac = null; return true; }
+        if (k === 'Backspace') { ac.inList = false; ac.i = -1; return true; }
+        if (k === 'Enter') { this.ac = null; return this.activeEnter(); }
         if (k === 'Escape') { this.acOff = true; this.ac = null; return true; }
-      }
+        ac.inList = false; ac.i = -1; // any other key: out of the list, then the key as usual
+      } else if (ac && k === 'Enter' && line() !== w.esc) { ac.inList = true; ac.i = 0; return true; } // Enter goes into the list
+      else if (ac && k === 'Escape') { this.acOff = true; this.ac = null; return true; }
       this.ac = null;
       switch (k) {
         case 'Enter': return this.activeEnter();
@@ -4855,9 +4871,14 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
     }
     let stat;
     if (model.prompt) { const p = model.prompt; stat = `${p.label}: ${p.value.slice(0, p.caret)}▏${p.value.slice(p.caret)}`; }
-    else { const chars = win.lines.join('\n').length; stat = `[${win.state === 'active' ? 'INSERT' : 'STANDBY'}] ${win.lines.length} ${_t('줄')} · ${chars} ${_t('자')} · ${win.r + 1}:${win.c + 1}${model.msg ? ' · ' + model.msg : ''}`; }
+    else { const chars = win.lines.join('\n').length; stat = `[${win.state === 'active' ? 'INSERT' : 'STANDBY'}] ${win.lines.length} ${_t('줄')} · ${chars} ${_t('자')} · ${win.r + 1}:${win.c + 1}${acHint()}${model.msg ? ' · ' + model.msg : ''}`; }
     lines.push(`<div class="ln wst">${pad}${esc(stat)}</div>`);
     return lines.join('');
+  }
+  /** the completion's keys on the window's status line, while there is a list */
+  function acHint() {
+    const a = model.win && model.win.state === 'active' && model.suggest(); if (!a) return '';
+    return a.inList ? ' · ' + _t('목록: e 이전 · f 다음 · d 입력 · ⌫ 나가기 · ⏎ 줄바꿈') : ' · ' + _t('⏎ 자동완성 목록');
   }
   function statusText() {
     if (model.prompt && !(model.win && model.mode === 'window' && !model.win.hidden)) { const p = model.prompt; return `${p.label}: ${p.value.slice(0, p.caret)}▏${p.value.slice(p.caret)}`; }
@@ -4868,7 +4889,7 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
   function drawSuggestions(win, G) {
     const old = el.querySelector('.acl'); if (old) old.remove();
     const a = win && model.suggest(); if (!a) return;
-    const box = h('div', { class: 'acl' }, a.items.slice(0, 8).map((x, i) => h('div', { class: i === a.i ? 'sel' : '' }, x)));
+    const box = h('div', { class: 'acl' + (a.inList ? ' in' : ''), title: a.inList ? _t('e 이전 · f 다음 · d 입력 · ⌫ 나가기 · ⏎ 줄바꿈') : _t('⏎ 목록으로 · Shift/Mod+⏎ 줄바꿈') }, a.items.slice(0, 8).map((x, i) => h('div', { class: i === a.i ? 'sel' : '' }, x)));
     const lineIdx = Array.from(scr.querySelectorAll('.ln.win')).indexOf(scr.querySelectorAll('.ln.win')[win.r]);
     const rowEl = scr.querySelectorAll('.ln.win')[win.r];
     if (rowEl) { box.style.top = (rowEl.offsetTop + cell.h) + 'px'; box.style.left = (4 + (G + W.cells(win.lines[win.r].slice(0, win.c))) * cell.w) + 'px'; }
