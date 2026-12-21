@@ -231,16 +231,19 @@ function createApp(o) {
       const self = id === who, root = who === ROOT;
       if (b.name != null) { if (!(self || root)) err(403, 'only the instance or the root renames it'); inst.rename(id, b.name); }
       if (b.variant != null) { if (!(self || root)) err(403, 'only the instance or the root sets its variant'); inst.setVariant(id, b.variant); }
+      let cookie = null;
       if (b.password !== undefined) {
         if (!(self || root)) err(403, 'only the instance or the root sets its password');
         if (self && !root && inst.hasPassword(id)) inst.login(id, b.oldPassword); // knowing the old one
-        inst.setPassword(id, b.password);
+        inst.setPassword(id, b.password); // every sign-in of the instance ends
+        // the instance that changed its own password stays signed in, with the new one
+        if (self && b.password) cookie = `sb_${id}=${inst.login(id, b.password)}; Path=/; HttpOnly; SameSite=Strict`;
       }
       if (b.caps) { if (!root) err(403, 'capabilities are set from the root instance'); inst.setCaps(id, b.caps); }
       if (b.parent !== undefined) { if (!inst.settings.session) err(400, 'the hierarchy is part of session mode'); inst.setParent(who, id, b.parent); }
       if (b.role) { if (!inst.settings.session) err(400, 'roles are part of session mode'); inst.assignRole(who, id, b.role); }
       feed.emit('instances', {});
-      return send(res, 200, inst.public(id));
+      return send(res, 200, inst.public(id), cookie ? { 'Set-Cookie': cookie } : undefined);
     }
     if (route('POST', ['session'])) { if (who !== ROOT) err(403, 'only the root switches session mode'); const b = await json(req); inst.setSession(b.on); feed.emit('settings', {}); return send(res, 200, { session: inst.settings.session }); }
     if (route('GET', ['roles'])) return send(res, 200, { tags: inst.presets(), caps: CAPS });

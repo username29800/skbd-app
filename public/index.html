@@ -8,6 +8,7 @@
 <style>
 :root { --bg:#f4f1ea; --fg:#1d1d1f; --panel:#fffdf8; --panel2:#ece7dc; --line:#d6cfc0; --muted:#6b6457; --accent:#c2552d; --accent-hi:#d8714c; --accent-lo:#9c4021; --accent-fg:#fff; --point:#1f7a6d; --paper:#ffffff; --danger:#c0392b; }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); font: 15px/1.35 system-ui, -apple-system, "Segoe UI", "Noto Sans KR", sans-serif; overflow: hidden; touch-action: none; user-select: none; -webkit-user-select: none; }
 button { font: inherit; color: inherit; background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; cursor: pointer; }
 button:active, button.on { background: var(--accent); color: var(--accent-fg); border-color: var(--accent-lo); }
@@ -15,7 +16,7 @@ button.primary { background: var(--accent); color: var(--accent-fg); border-colo
 input, select, textarea { font: inherit; color: var(--fg); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 5px 7px; user-select: text; -webkit-user-select: text; }
 .hidden { display: none !important; }
 /* ---- greeter (gas2-mdl) ---- */
-#greeter { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; background: radial-gradient(circle at 30% 20%, var(--panel) 0, var(--bg) 70%); z-index: 50; }
+#greeter { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: safe center; overflow-y: auto; padding: 16px 0; gap: 14px; background: radial-gradient(circle at 30% 20%, var(--panel) 0, var(--bg) 70%); z-index: 50; }
 #greeter .clock { font-size: 64px; font-weight: 300; letter-spacing: 2px; }
 #greeter .date { color: var(--muted); }
 #greeter .who { font-size: 22px; font-weight: 600; }
@@ -4685,10 +4686,13 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
     const old = h('input', { type: 'password', placeholder: _t('현재 비밀번호 (있을 때)'), autocomplete: 'current-password' }), nw = h('input', { type: 'password', placeholder: _t('새 비밀번호 (비우면 해제)'), autocomplete: 'new-password' });
     const ok = await D.openDialog(_t('비밀번호'), h('div', { style: 'display:flex;flex-direction:column;gap:8px' }, i.password ? old : null, nw, h('div', { style: 'font-size:12px;color:var(--muted)' }, _t('솔트를 넣은 해시로 서버의 data/cred/에 저장됩니다'))), [['취소', false], ['저장', true, true]]);
     if (!ok) return;
-    await Net.post(`/instances/${i.id}`, { password: nw.value, oldPassword: old.value });
-    S.info.instance.password = !!nw.value;
-    if (nw.value) await Net.post('/login', { inst: i.id, password: nw.value });
+    S.pwChanging = true; // the 'instances' event of this change must not ask this pad to sign in again
+    try {
+      await Net.post(`/instances/${i.id}`, { password: nw.value, oldPassword: old.value }); // the reply signs this pad in with the new password
+      S.info.instance.password = !!nw.value;
+    } finally { S.pwChanging = false; }
     toast(nw.value ? _t('비밀번호를 설정했습니다') : _t('비밀번호를 해제했습니다'));
+    if (SB.Greeter && SB.Greeter.recheck) SB.Greeter.recheck();
   };
   F.terminateSelf = async function () {
     const i = S.info.instance;
@@ -5036,7 +5040,9 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
           g.classList.add('hidden'); clearInterval(clockT); resolve();
         } catch (e) { err.textContent = e.status === 403 ? _t('비밀번호가 맞지 않습니다') : e.message; }
       };
-      if (i.password && (!hello.authed || o.term)) {
+      // a password instance always asks, even when this browser is still signed in from earlier (a session cookie lives
+      // until the browser closes; without this the greeter showed only 시작하기 until then)
+      if (i.password) {
         const pw = h('input', { type: 'password', placeholder: _t('비밀번호'), autocomplete: 'current-password' });
         g.append(h('form', { onsubmit: e => { e.preventDefault(); go(pw.value); } }, pw, h('button', { class: 'primary' }, o.term ? _t('종료') : _t('들어가기'))), err);
         setTimeout(() => pw.focus(), 50);
@@ -5044,6 +5050,32 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
         g.append(h('button', { class: 'primary', style: 'font-size:18px;padding:10px 26px', onclick: () => go('') }, o.term ? _t('종료') : _t('시작하기')), err);
       }
     });
+  };
+  /** the pad lost its sign-in (the password changed, the server restarted, …): the greeter asks for the password again,
+      over the pad, which keeps its uncommitted work; resolves once signed in again */
+  let reauth = null;
+  G.signInAgain = function (hello, msg) {
+    if (reauth) return reauth;
+    const pad = document.getElementById('pad');
+    reauth = (async () => {
+      try {
+        await G.show(hello, { msg: msg || _t('다시 로그인해야 합니다. 커밋하지 않은 변경은 그대로 있습니다') });
+        const r = await Net.get('/hello');
+        if (r.authed && r.canvases) { S.info = r; S.canvases = r.canvases; if (SB.UI && SB.UI.reset) { SB.UI.reset(); SB.UI.refresh(); } }
+        if (pad) pad.classList.remove('hidden');
+        return r;
+      } finally { reauth = null; }
+    })();
+    return reauth;
+  };
+  /** after an 'instances' or 'settings' event: still signed in? (not while this pad changes its own password) */
+  G.recheck = async function () {
+    if (S.pwChanging) return;
+    try {
+      const r = await Net.get('/hello');
+      if (!r.authed) { if (!S.pwChanging) await G.signInAgain(r); return; }
+      S.info = r; SB.UI.reset(); SB.UI.refresh();
+    } catch (err) { if (err.status === 404) G.ended(_t('이 인스턴스는 종료되었습니다')); }
   };
   G.ended = function (msg) {
     document.getElementById('pad').classList.add('hidden');
@@ -5104,10 +5136,7 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
     SB.events(async e => {
       if (e.type === 'commit' && e.canvas === S.cid && e.rev > S.rev && e.by !== Net.inst) { S.stale = true; SB.UI.status(); }
       else if (e.type === 'canvases') App.refreshCanvases().catch(() => {});
-      else if (e.type === 'settings' || e.type === 'instances') {
-        try { const r = await Net.get('/hello'); if (!r.authed) { G.ended(_t('인스턴스가 종료되었거나 다시 로그인해야 합니다')); return; } S.info = r; SB.UI.reset(); SB.UI.refresh(); }
-        catch (err) { if (err.status === 404) G.ended(_t('이 인스턴스는 종료되었습니다')); }
-      }
+      else if (e.type === 'settings' || e.type === 'instances') await G.recheck();
     });
     addEventListener('beforeunload', () => { App.save(true); });
   }

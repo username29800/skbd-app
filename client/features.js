@@ -796,10 +796,13 @@
     const old = h('input', { type: 'password', placeholder: _t('현재 비밀번호 (있을 때)'), autocomplete: 'current-password' }), nw = h('input', { type: 'password', placeholder: _t('새 비밀번호 (비우면 해제)'), autocomplete: 'new-password' });
     const ok = await D.openDialog(_t('비밀번호'), h('div', { style: 'display:flex;flex-direction:column;gap:8px' }, i.password ? old : null, nw, h('div', { style: 'font-size:12px;color:var(--muted)' }, _t('솔트를 넣은 해시로 서버의 data/cred/에 저장됩니다'))), [['취소', false], ['저장', true, true]]);
     if (!ok) return;
-    await Net.post(`/instances/${i.id}`, { password: nw.value, oldPassword: old.value });
-    S.info.instance.password = !!nw.value;
-    if (nw.value) await Net.post('/login', { inst: i.id, password: nw.value });
+    S.pwChanging = true; // the 'instances' event of this change must not ask this pad to sign in again
+    try {
+      await Net.post(`/instances/${i.id}`, { password: nw.value, oldPassword: old.value }); // the reply signs this pad in with the new password
+      S.info.instance.password = !!nw.value;
+    } finally { S.pwChanging = false; }
     toast(nw.value ? _t('비밀번호를 설정했습니다') : _t('비밀번호를 해제했습니다'));
+    if (SB.Greeter && SB.Greeter.recheck) SB.Greeter.recheck();
   };
   F.terminateSelf = async function () {
     const i = S.info.instance;
