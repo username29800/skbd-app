@@ -128,6 +128,47 @@ test('the left bar has a back button: back to the previous menu, off at the top;
   } finally { SB.util.h = realH; global.document = base; }
 });
 
+test('the menu is a list of wide entries; a group is a dropdown whose entries come right under its anchor', () => {
+  const SB = global.SB, base = global.document;
+  const { makeDocument } = require('./_minidom.js');
+  const doc = makeDocument(['menuPop', 'side', 'leftbar', 'toolbar', 'quiver', 'title', 'dirty', 'bMenu', 'main']);
+  global.document = doc;
+  try {
+    vm.runInThisContext(fs.readFileSync(path.join(__dirname, '..', 'client', 'menu.js'), 'utf8'), { filename: 'menu.js' });
+    const UI = SB.UI;
+    SB.S.settings.variant = 'integrated'; SB.Net.inst = 'root';
+    SB.S.canvases = [{ id: 'c1', name: 'one', kind: 'canvas', w: 800, h: 600 }];
+    UI.reset(); UI.openGroup('m-draw'); // the left bar's 그리기: the panel opens on that group
+    const panel = doc.byId.menuPop, all = () => panel.all();
+    const entries = () => all().filter(e => /(^| )entry( |$)/.test(e.className));
+    const labelOf = e => e.all().find(x => x.className === 'lb').textContent;
+    assert.ok(entries().length > 3, 'entries');
+    assert.ok(!all().some(e => /tile|grid/.test(e.className)), 'no tiles or grid any more');
+    assert.strictEqual(all().filter(e => /^scroll/.test(e.className)).length, 2, 'a scroll margin above and below the list');
+    const before = entries().map(labelOf);
+    const anchor = entries().find(e => labelOf(e) === '브러시 설정');
+    assert.ok(/anchor/.test(anchor.className) && anchor.textContent.includes('▸'), 'a folded dropdown anchor');
+    anchor.dispatch('click', {});
+    const after = entries().map(labelOf), at = after.indexOf('브러시 설정');
+    assert.strictEqual(after[at + 1], '펜 외부 반지름', 'its entries come right under the anchor');
+    assert.ok(after.length > before.length && after.slice(at + 1).join() !== before.slice(at + 1).join());
+    assert.deepStrictEqual(after.slice(0, at + 1), before.slice(0, at + 1), 'what is above stays');
+    assert.ok(entries().find(e => labelOf(e) === '브러시 설정').textContent.includes('▾'));
+    const inner = entries().find(e => labelOf(e) === '펜 외부 반지름');
+    assert.ok(/margin-left/.test(inner.style.cssText || ''), 'indented one step');
+    // back folds the dropdown opened last, then goes up to home
+    assert.ok(UI.canBack()); UI.back();
+    assert.deepStrictEqual(entries().map(labelOf), before, 'folded again');
+    assert.ok(UI.canBack()); UI.back();
+    assert.ok(!UI.canBack(), 'home');
+    // a change entry still asks for the second press (enlarged)
+    UI.openAt({ id: 'm-canvas', kind: 'sub' });
+    const ch = UI.entries().find(e => e.kind === 'change'); assert.ok(ch, 'a change entry somewhere: ' + UI.entries().map(e => e.id).join(' '));
+    entries().find(e => /act/.test(e.className)).dispatch('click', {});
+    assert.ok(all().some(e => /zoom/.test(e.className)), 'enlarged confirmation');
+  } finally { global.document = base; }
+});
+
 test('the built pad is one self-contained html file', () => {
   const html = require('../build.js').build();
   assert.ok(!/<script[^>]+src=/.test(html), 'no external scripts');
