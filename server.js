@@ -84,19 +84,26 @@ function createApp(o) {
   const needCanvas = id => store.canvases.get(id) || err(404, 'no such canvas', 'no-canvas');
 
   /* ---------------- request helpers ---------------- */
-  function readBody(req) {
+  function readBody(req, max) {
+    max = max || MAX_BODY;
     return new Promise((resolve, reject) => {
       const chunks = []; let n = 0;
-      req.on('data', d => { n += d.length; if (n > MAX_BODY) { reject(new HttpError(413, 'body too large')); req.destroy(); } else chunks.push(d); });
+      let over = false;
+      req.on('data', d => {
+        n += d.length;
+        if (over) { if (n > max + (1 << 20)) req.destroy(); return; } // past the limit: let a little drain so the 413 is read, then cut it off
+        if (n > max) { over = true; chunks.length = 0; reject(new HttpError(413, 'body too large')); if (max === MAX_BODY) req.destroy(); } else chunks.push(d);
+      });
       req.on('end', () => {
+        if (over) return;
         let buf = Buffer.concat(chunks);
-        try { if (/gzip/.test(req.headers['content-encoding'] || '')) buf = zlib.gunzipSync(buf, { maxOutputLength: MAX_BODY * 4 }); } catch (e) { return reject(new HttpError(400, 'bad compressed body')); }
+        try { if (/gzip/.test(req.headers['content-encoding'] || '')) buf = zlib.gunzipSync(buf, { maxOutputLength: max === MAX_BODY ? MAX_BODY * 4 : max }); } catch (e) { return reject(new HttpError(400, 'bad compressed body')); }
         resolve(buf);
       });
       req.on('error', reject);
     });
   }
-  const json = async req => { const b = await readBody(req); if (!b.length) return {}; try { return JSON.parse(b.toString('utf8')); } catch (e) { throw new HttpError(400, 'bad JSON'); } };
+  const json = async (req, max) => { const b = await readBody(req, max); if (!b.length) return {}; try { return JSON.parse(b.toString('utf8')); } catch (e) { throw new HttpError(400, 'bad JSON'); } };
   const cookies = req => Object.fromEntries(String(req.headers.cookie || '').split(';').map(s => s.trim().split('=')).filter(p => p[0]).map(([k, ...v]) => [k, decodeURIComponent(v.join('='))]));
   function send(res, status, body, headers) {
     if (res.headersSent) return;
@@ -182,6 +189,19 @@ function createApp(o) {
       return { store: s, items };
     });
   }
+  /** bodies read before anyone is signed in (login, setup, terminate by password) stay small */
+  const SMALL_BODY = 16 * 1024;
+  /** the first run's root password: from this machine itself (a loopback address, not relayed by a proxy or tunnel),
+      or with the one-time code the server prints on its console. So whoever reaches the server first cannot claim root. */
+  const isLocal = req => {
+    const a = String((req.socket && req.socket.remoteAddress) || '');
+    const relayed = req.headers['x-forwarded-for'] || req.headers.forwarded || req.headers['x-real-ip'] || req.headers['cf-connecting-ip'];
+    return !relayed && (a === '127.0.0.1' || a === '::1' || a === '::ffff:127.0.0.1');
+  };
+  const setupCode = o.setupCode || require('crypto').randomBytes(5).toString('hex').toUpperCase();
+  /** the client's address, for gas2's login limit (X-Forwarded-For only behind a trusted proxy: createApp({ trustProxy })) */
+  const clientOf = req => String((o.trustProxy && String(req.headers['x-forwarded-for'] || '').split(',')[0].trim()) || (req.socket && req.socket.remoteAddress) || 'local');
+
   function canWriteStore(who, s) { return s === '_public' || s === who || (inst.settings.session && who === ROOT); }
 
   /* ---------------- routes ---------------- */
@@ -194,13 +214,30 @@ function createApp(o) {
       const i = inst.get(id);
       if (!i) return send(res, 404, { error: 'no such instance', code: 'no-instance' });
       const authed = inst.authed(id, cookies(req)['sb_' + id]);
-      const base = { server: 'sboard', instance: { id, name: i.name, password: inst.hasPassword(id) }, authed, session: inst.settings.session, time: Date.now() };
+      inst.gate.touch(id, clientOf(req)); // gas2's login windows count from here
+      const base = { server: 'sboard', instance: { id, name: i.name, password: inst.hasPassword(id), greeting: i.greeting || '' }, authed, rootReady: inst.rootReady(), setupCode: !inst.rootReady() && !isLocal(req), session: inst.settings.session, time: Date.now() };
       if (!authed) return send(res, 200, base);
       return send(res, 200, Object.assign(base, { instance: inst.public(id), autoFlip: inst.settings.autoFlip, rootCanvas: inst.settings.rootCanvas, canvases: Array.from(store.canvases.values()).filter(c => inst.can(id, 'sync/read', c.id)).map(canvasInfo), caps: CAPS, variants: VARIANTS }));
     }
+    // the first run: the root instance's password, asked by gas2 (once; until then nothing else answers)
+    if (route('POST', ['setup'])) {
+      if (inst.rootReady()) err(409, 'the root password is already set', 'root-ready');
+      const b = await json(req, SMALL_BODY), pw = String(b.password || '');
+      if (!isLocal(req)) { // from elsewhere: the one-time code on the server's console (guesses count like logins)
+        inst.gate.check('#setup', clientOf(req));
+        if (String(b.code || '').trim().toUpperCase() !== setupCode) err(403, 'wrong setup code (it is printed on the server console)', 'setup-code');
+      }
+      if (pw.length < 4) err(400, 'the root password needs at least 4 characters', 'root-password');
+      if (inst.rootReady()) err(409, 'the root password is already set', 'root-ready');
+      inst.setPassword(ROOT, pw);
+      const token = await inst.login(ROOT, pw, clientOf(req), true);
+      feed.emit('settings', {});
+      return send(res, 200, { ok: true }, { 'Set-Cookie': `sb_${ROOT}=${token}; Path=/; HttpOnly; SameSite=Strict` });
+    }
+    if (!inst.rootReady()) err(403, 'set the root password first (gas2)', 'root-setup');
     if (route('POST', ['login'])) {
-      const b = await json(req), id = String(b.inst || ROOT);
-      const token = inst.login(id, b.password);
+      const b = await json(req, SMALL_BODY), id = String(b.inst || ROOT);
+      const token = await inst.login(id, b.password, clientOf(req));
       return send(res, 200, { ok: true }, { 'Set-Cookie': `sb_${id}=${token}; Path=/; HttpOnly; SameSite=Strict` });
     }
     if (route('POST', ['logout'])) { const b = await json(req), id = String(b.inst || ROOT); return send(res, 200, { ok: true }, { 'Set-Cookie': `sb_${id}=; Path=/; Max-Age=0` }); }
@@ -208,10 +245,10 @@ function createApp(o) {
 
     // terminate with the password (the instance's own) or by force (sys/destructive)
     if (route('POST', ['instances', '*', 'term'])) {
-      const b = await json(req), id = P[1];
+      const b = await json(req, SMALL_BODY), id = P[1];
       inst.need(id);
       if (b.force) { const who = caller(req, q); inst.forceTerminate(who, id); }
-      else { if (inst.hasPassword(id)) inst.login(id, b.password); inst.terminate(id); }
+      else { if (inst.hasPassword(id)) await inst.login(id, b.password, clientOf(req)); inst.terminate(id); }
       feed.emit('instances', {});
       return send(res, 200, { ok: true });
     }
@@ -231,13 +268,14 @@ function createApp(o) {
       const self = id === who, root = who === ROOT;
       if (b.name != null) { if (!(self || root)) err(403, 'only the instance or the root renames it'); inst.rename(id, b.name); }
       if (b.variant != null) { if (!(self || root)) err(403, 'only the instance or the root sets its variant'); inst.setVariant(id, b.variant); }
+      if (b.greeting != null) { if (!(self || root)) err(403, 'only the instance or the root sets its greeting'); inst.setGreeting(id, b.greeting); }
       let cookie = null;
       if (b.password !== undefined) {
         if (!(self || root)) err(403, 'only the instance or the root sets its password');
-        if (self && !root && inst.hasPassword(id)) inst.login(id, b.oldPassword); // knowing the old one
+        if (self && !root && inst.hasPassword(id)) await inst.login(id, b.oldPassword, clientOf(req)); // knowing the old one
         inst.setPassword(id, b.password); // every sign-in of the instance ends
         // the instance that changed its own password stays signed in, with the new one
-        if (self && b.password) cookie = `sb_${id}=${inst.login(id, b.password)}; Path=/; HttpOnly; SameSite=Strict`;
+        if (self && b.password) cookie = `sb_${id}=${await inst.login(id, b.password, clientOf(req), true)}; Path=/; HttpOnly; SameSite=Strict`;
       }
       if (b.caps) { if (!root) err(403, 'capabilities are set from the root instance'); inst.setCaps(id, b.caps); }
       if (b.parent !== undefined) { if (!inst.settings.session) err(400, 'the hierarchy is part of session mode'); inst.setParent(who, id, b.parent); }
@@ -388,6 +426,7 @@ function createApp(o) {
       if (req.method !== 'GET' && req.method !== 'HEAD') err(405, 'method not allowed');
       const parts = url.pathname.split('/').filter(Boolean);
       if (!parts.length || (parts.length === 1 && parts[0] === 'display')) return page(res);
+      if (!inst.rootReady() && (parts[0] === 'inst' || parts[1] === 'term')) return page(res); // the first run: gas2 asks for the root password before anything
       if (parts.length === 1 && parts[0] === 'inst') { // a new instance, then there
         // session mode: the caller's own direct child (sys/destructive); normal mode: anyone may open a new instance
         const i = inst.settings.session ? inst.createChild(caller(req, Object.fromEntries(url.searchParams)), {}) : inst.create({});
@@ -406,7 +445,7 @@ function createApp(o) {
       }
       err(404, 'not found');
     } catch (e) {
-      if (e instanceof HttpError) return send(res, e.status, { error: e.message, code: e.code });
+      if (e instanceof HttpError) return send(res, e.status, Object.assign({ error: e.message, code: e.code }, e.extra));
       if (e instanceof H.SBError) return send(res, 400, { error: e.message, code: e.code });
       console.error(e);
       return send(res, 500, { error: 'internal error' });
@@ -415,13 +454,16 @@ function createApp(o) {
 
   const server = http.createServer((req, res) => { handle(req, res); });
   server.on('close', () => { finalizer.flushAll(); feed.release(); });
-  return { server, store, inst, feed, queue, finalizer, close: () => new Promise(r => { finalizer.flushAll(); feed.release(); server.close(() => r()); server.closeAllConnections && server.closeAllConnections(); }) };
+  return { server, store, inst, feed, queue, finalizer, setupCode, close: () => new Promise(r => { finalizer.flushAll(); feed.release(); server.close(() => r()); server.closeAllConnections && server.closeAllConnections(); }) };
 }
 
 if (require.main === module) {
-  const app = createApp();
+  const app = createApp({ trustProxy: process.env.SB_TRUST_PROXY === '1' });
   const port = +process.env.PORT || 8080, host = process.env.SB_HOST || '0.0.0.0';
-  app.server.listen(port, host, () => console.log(`sboard output end: http://${host === '0.0.0.0' ? 'localhost' : host}:${port}/  (display: /display, data: ${app.store.dir})`));
+  app.server.listen(port, host, () => {
+    console.log(`sboard output end: http://${host === '0.0.0.0' ? 'localhost' : host}:${port}/  (display: /display, data: ${app.store.dir})`);
+    if (!app.inst.rootReady()) console.log(`the root password is not set: open the page above and set it on the gas2 screen (nothing else answers until then).\n  from this machine (localhost) no code is needed; from anywhere else enter the one-time setup code: ${app.setupCode}`);
+  });
   const stop = () => { app.finalizer.flushAll(); process.exit(0); };
   process.on('SIGINT', stop); process.on('SIGTERM', stop);
 }

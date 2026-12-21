@@ -42,28 +42,80 @@
         return;
       }
       const err = h('div', { class: 'err' });
-      g.append(h('div', { class: 'who' }, i.name, h('small', null, i.id === 'root' ? _t('루트 인스턴스') : i.id)), tip);
+      g.append(h('div', { class: 'who' }, i.name, h('small', null, i.id === 'root' ? _t('루트 인스턴스') : i.id)));
+      if (i.greeting) g.append(h('div', { class: 'greeting' }, i.greeting)); // the instance's own greeting (customizable)
+      // the first run: no root password yet. gas2 asks for it here, and nothing else opens until it is set
+      if (hello.rootReady === false) { rootSetup(g, err, i, hello, o, resolve); return; }
+      g.append(tip);
       if (o.msg) g.append(h('div', { class: 'date' }, o.msg));
+      let submit = null, waitT = null;
+      const wait = sec => { // the login limit: the form waits, with a countdown
+        clearInterval(waitT);
+        const end = Date.now() + sec * 1000;
+        const tick = () => {
+          const left = Math.ceil((end - Date.now()) / 1000);
+          if (left <= 0) { clearInterval(waitT); err.textContent = _t('다시 시도할 수 있습니다'); if (submit) submit.disabled = false; return; }
+          err.textContent = _t('로그인 시도가 너무 많습니다. {0}초 뒤에 다시 시도하세요 (10초마다 2번까지, 넘기면 기다리는 시간이 늘어납니다)', left);
+          if (submit) submit.disabled = true;
+        };
+        tick(); waitT = setInterval(tick, 500);
+      };
       const go = async pw => {
         err.textContent = '';
+        if (submit && submit.disabled) return;
         try {
           if (o.term) { await Net.post(`/instances/${i.id}/term`, { password: pw }); g.replaceChildren(h('div', { class: 'who' }, _t('인스턴스 {0} 종료됨', i.id)), h('a', { href: '/' }, h('button', null, _t('루트로')))); return; }
           if (i.password) await Net.post('/login', { inst: i.id, password: pw });
           await SB.Features.restoreClientFile().catch(() => false); // file-oriented storage: read the remembered file (needs this click)
           g.classList.add('hidden'); clearInterval(clockT); resolve();
-        } catch (e) { err.textContent = e.status === 403 ? _t('비밀번호가 맞지 않습니다') : e.message; }
+        } catch (e) {
+          if (e.status === 429 && e.code === 'rate') { wait(e.retryAfter || 10); return; }
+          err.textContent = e.status === 403 ? _t('비밀번호가 맞지 않습니다') : e.message;
+        }
       };
       // a password instance always asks, even when this browser is still signed in from earlier (a session cookie lives
       // until the browser closes; without this the greeter showed only 시작하기 until then)
       if (i.password) {
         const pw = h('input', { type: 'password', placeholder: _t('비밀번호'), autocomplete: 'current-password' });
-        g.append(h('form', { onsubmit: e => { e.preventDefault(); go(pw.value); } }, pw, h('button', { class: 'primary' }, o.term ? _t('종료') : _t('들어가기'))), err);
+        submit = h('button', { class: 'primary' }, o.term ? _t('종료') : _t('들어가기'));
+        g.append(h('form', { onsubmit: e => { e.preventDefault(); go(pw.value); } }, pw, submit), err);
         setTimeout(() => pw.focus(), 50);
       } else {
         g.append(h('button', { class: 'primary', style: 'font-size:18px;padding:10px 26px', onclick: () => go('') }, o.term ? _t('종료') : _t('시작하기')), err);
       }
     });
   };
+  /** gas2 on a server whose root instance has no password yet: it asks for one (twice); then the greeter goes on as usual
+      (the root instance is signed in by it; another instance shows its own greeter again) */
+  function rootSetup(g, err, i, hello, o, resolve) {
+    const a = h('input', { type: 'password', placeholder: _t('새 루트 비밀번호 (4자 이상)'), autocomplete: 'new-password' });
+    const b = h('input', { type: 'password', placeholder: _t('한 번 더'), autocomplete: 'new-password' });
+    const btn = h('button', { class: 'primary' }, _t('루트 비밀번호 설정'));
+    // from another machine the server asks for the one-time code it printed on its own console (so a stranger who
+    // reaches the server first cannot claim the root); from the server's machine itself no code is needed
+    const code = hello.setupCode ? h('input', { type: 'text', placeholder: _t('설정 코드 (서버 콘솔에 표시됨)'), autocomplete: 'off' }) : null;
+    g.append(h('div', { class: 'setup' },
+      h('b', null, _t('루트 비밀번호를 먼저 설정하세요')),
+      h('div', null, _t('이 sboard 서버에는 아직 루트 비밀번호가 없습니다. 설정하기 전에는 어떤 인스턴스의 기능도 쓸 수 없습니다.')),
+      code ? h('div', null, _t('다른 기기에서 설정할 때는 서버를 켠 콘솔에 표시된 설정 코드가 필요합니다.')) : null,
+      h('form', { onsubmit: async e => {
+        e.preventDefault(); err.textContent = '';
+        if (a.value.length < 4) { err.textContent = _t('4자 이상으로 정하세요'); return; }
+        if (a.value !== b.value) { err.textContent = _t('두 비밀번호가 다릅니다'); return; }
+        btn.disabled = true;
+        try {
+          await Net.post('/setup', code ? { password: a.value, code: code.value } : { password: a.value });
+          const h2 = await Net.get('/hello');
+          if (i.id === 'root') { g.classList.add('hidden'); clearInterval(clockT); resolve(); return; } // signed in as root by the setup
+          G.show(h2, Object.assign({}, o, { msg: _t('루트 비밀번호를 설정했습니다') })).then(resolve);
+        } catch (x) {
+          btn.disabled = false;
+          err.textContent = x.code === 'setup-code' ? _t('설정 코드가 맞지 않습니다 (서버 콘솔을 확인하세요)')
+            : x.status === 429 ? _t('시도가 너무 많습니다. {0}초 뒤에 다시 시도하세요', x.retryAfter || 10) : x.message;
+        }
+      } }, code, a, b, btn)), err);
+    setTimeout(() => (code || a).focus(), 50);
+  }
   /** the pad lost its sign-in (the password changed, the server restarted, …): the greeter asks for the password again,
       over the pad, which keeps its uncommitted work; resolves once signed in again */
   let reauth = null;

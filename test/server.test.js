@@ -15,6 +15,7 @@ async function boot(o) {
     o2 = o2 || {};
     const headers = { 'x-sb-instance': o2.inst || 'root' };
     if (jar[o2.inst || 'root']) headers.cookie = jar[o2.inst || 'root'];
+    Object.assign(headers, o2.headers || {});
     let data;
     if (body !== undefined) { data = Buffer.from(JSON.stringify(body)); headers['content-type'] = 'application/json'; if (o2.gzip) { data = zlib.gzipSync(data); headers['content-encoding'] = 'gzip'; } }
     const r = await fetch(base + p, { method, headers, body: data, redirect: 'manual' });
@@ -22,6 +23,7 @@ async function boot(o) {
     const t = await r.text(); let j; try { j = JSON.parse(t); } catch (e) { j = t; }
     return { status: r.status, body: j, headers: r.headers };
   }
+  if (!(o && o.noSetup)) assert.strictEqual((await call('POST', '/api/setup', { password: 'rootpw' })).status, 200); // gas2's first run: the root password (signs root in)
   return { app, base, call, dir };
 }
 const ink = (x, y) => { const s = R.strokeRaster([[[x, y], [x + 20, y + 5]]], 3, 0, [0, 0, 0, 255]); return `${s.x},${s.y},${s.r.w},${s.r.h},${C.encodeSource(s.r)}`; };
@@ -93,6 +95,7 @@ test('instances: /inst, password, capabilities, /term', async () => {
     assert.strictEqual((await call('GET', '/api/canvases', undefined, { inst: id })).status, 401);
     assert.strictEqual((await call('POST', '/api/login', { inst: id, password: 'no' })).status, 403);
     assert.strictEqual((await call('POST', '/api/login', { inst: id, password: 'pw1' }, { inst: id })).status, 200);
+    let clock = Date.now(); app.inst.gate.now = () => clock; clock += 60e3; // later: a new login window (2 tries each)
     assert.strictEqual((await call('GET', '/api/canvases', undefined, { inst: id })).status, 200);
     await call('POST', `/api/instances/${id}`, { caps: ['sync/read'] });
     const h = await call('GET', '/api/hello', undefined, { inst: id });
@@ -159,6 +162,67 @@ test('flip event reaches the long poll', async () => {
     await call('POST', '/api/flip', {});
     const got = await p;
     assert.strictEqual(got.body.events[0].type, 'flip');
+  } finally { await app.close(); }
+});
+
+test('gas2 login limit: 10 s windows from the first contact, 2 tries each; tries over it shut the next windows', async () => {
+  const { LoginGate } = require('../server/instances.js');
+  let t = 1000; const g = new LoginGate(() => t);
+  const tryAt = () => { try { g.check('mango1234', '1.2.3.4'); return 'ok'; } catch (e) { return e.status + ':' + e.extra.retryAfter; } };
+  g.touch('mango1234', '1.2.3.4'); // the greeter opened at t = 1 s
+  t += 1000; assert.strictEqual(tryAt(), 'ok'); assert.strictEqual(tryAt(), 'ok');
+  assert.strictEqual(tryAt(), '429:19', 'the third try in the window: refused, the rest of this window and the next shut (until 21 s)');
+  t += 9500; assert.strictEqual(tryAt(), '429:20', 'trying while shut shuts one more window (until 31 s)');
+  t += 20000; assert.strictEqual(tryAt(), 'ok', 'after the shut windows: tries again');
+  assert.strictEqual(tryAt(), 'ok');
+  g.check('mango1234', '5.6.7.8'); // another client has its own windows: the owner is never locked out by someone else
+  // and the instance's own cap over every client: many addresses at once get no more than 10 tries per 10 s
+  const { GATE_INST_CAP, GATE_WINDOW } = require('../server/instances.js');
+  t = 100000; const many = []; for (let k = 0; k < GATE_INST_CAP + 2; k++) { try { g.check('lime5678', '10.0.0.' + k); many.push('ok'); } catch (e) { many.push(e.status); } }
+  assert.deepStrictEqual(many, Array(GATE_INST_CAP).fill('ok').concat([429, 429]));
+  t += GATE_WINDOW; g.check('lime5678', '10.0.1.1'); // the next stretch takes tries again
+});
+
+test('gas2 first run: no root password, nothing answers but hello and the setup; then the limit over HTTP', async () => {
+  const { app, call } = await boot({ noSetup: true });
+  try {
+    const h = await call('GET', '/api/hello'); assert.strictEqual(h.body.rootReady, false);
+    assert.strictEqual((await call('GET', '/api/canvases')).body.code, 'root-setup');
+    assert.strictEqual((await call('POST', '/api/login', { inst: 'root', password: 'x' })).body.code, 'root-setup');
+    assert.strictEqual((await call('GET', '/inst')).status, 200, '/inst makes no instance before the setup (the page shows gas2)');
+    assert.strictEqual(Object.keys(app.inst.list).length, 1);
+    // the first to reach the server cannot claim root: from elsewhere (here: relayed by a proxy) the console's code is needed
+    const relayed = { headers: { 'x-forwarded-for': '203.0.113.9' } };
+    assert.strictEqual(h.body.setupCode, false, 'from this machine: no code');
+    assert.strictEqual((await call('GET', '/api/hello', undefined, relayed)).body.setupCode, true, 'from elsewhere: the code');
+    assert.strictEqual((await call('POST', '/api/setup', { password: 'stolen1' }, relayed)).body.code, 'setup-code');
+    assert.strictEqual((await call('POST', '/api/setup', { password: 'stolen1', code: 'NOPE' }, relayed)).body.code, 'setup-code');
+    assert.strictEqual((await call('POST', '/api/setup', { password: 'stolen1', code: 'NOPE' }, relayed)).status, 429, 'code guesses count like logins');
+    assert.strictEqual((await call('POST', '/api/setup', { password: 'abc' })).body.code, 'root-password', 'at least 4 characters');
+    assert.strictEqual((await call('POST', '/api/setup', { password: 'root1234' })).status, 200);
+    assert.strictEqual((await call('POST', '/api/setup', { password: 'other' })).status, 409, 'only once');
+    assert.strictEqual((await call('GET', '/api/canvases')).status, 200, 'the setup signed root in');
+    assert.strictEqual((await call('POST', '/api/instances/root', { password: '' })).body.code, 'root-password', 'the root keeps a password');
+    // the limit, over HTTP: a stranger's wrong tries get 429 with how long to wait
+    const codes = [];
+    for (let k = 0; k < 3; k++) { const r = await call('POST', '/api/login', { inst: 'root', password: 'nope' }, { inst: 'x' }); codes.push(r.status + (r.body.retryAfter ? ':' + r.body.retryAfter : '')); }
+    assert.deepStrictEqual(codes.slice(0, 2), ['403', '403']); assert.ok(/^429:\d+$/.test(codes[2]), codes[2]);
+    // a login's body is read small, before anyone is signed in
+    assert.strictEqual((await call('POST', '/api/login', { inst: 'root', password: 'x'.repeat(20000) }, { inst: 'y' })).status, 413);
+    // the greeting: set by the instance, shown by hello before signing in
+    await call('POST', '/api/instances/root', { greeting: '  어서 오세요  ' });
+    assert.strictEqual(app.inst.public('root').greeting, '어서 오세요');
+  } finally { await app.close(); }
+});
+
+test('gas2 first run from another machine: the one-time code from the console sets the root password', async () => {
+  const { app, call } = await boot({ noSetup: true, setupCode: 'C0FFEE1234' });
+  try {
+    assert.strictEqual(app.setupCode, 'C0FFEE1234');
+    const relayed = { headers: { 'x-forwarded-for': '198.51.100.4' } };
+    assert.strictEqual((await call('POST', '/api/setup', { password: 'root5678', code: ' c0ffee1234 ' }, relayed)).status, 200);
+    assert.strictEqual(app.inst.rootReady(), true);
+    assert.strictEqual((await call('GET', '/api/canvases')).status, 200);
   } finally { await app.close(); }
 });
 

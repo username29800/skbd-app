@@ -23,7 +23,10 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
 #greeter .who small { display: block; font-weight: 400; font-size: 14px; color: var(--muted); text-align: center; }
 #greeter .tip { max-width: 420px; text-align: center; color: var(--muted); font-size: 14px; min-height: 2.6em; }
 #greeter form { display: flex; gap: 8px; }
-#greeter .err { color: var(--danger); min-height: 1.2em; }
+#greeter .err { color: var(--danger); min-height: 1.2em; max-width: 420px; text-align: center; }
+#greeter .greeting { max-width: 460px; text-align: center; font-size: 16px; }
+#greeter .setup { display: flex; flex-direction: column; align-items: center; gap: 8px; max-width: 420px; text-align: center; }
+#greeter .setup form { flex-direction: column; align-items: stretch; width: 100%; max-width: 300px; }
 #greeter .themebtn { position: absolute; top: 14px; right: 14px; }
 /* ---- pad ---- */
 #pad { position: fixed; inset: 0; display: flex; flex-direction: column; }

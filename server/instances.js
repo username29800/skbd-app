@@ -37,8 +37,45 @@ const SOURCE_TAGS = {
 };
 const ROLE_NAME = /^[A-Za-z0-9_-]{1,40}$/;
 
-class HttpError extends Error { constructor(status, msg, code) { super(msg); this.status = status; this.code = code || 'error'; } }
-const err = (s, m, c) => { throw new HttpError(s, m, c); };
+class HttpError extends Error { constructor(status, msg, code, extra) { super(msg); this.status = status; this.code = code || 'error'; this.extra = extra || null; } }
+const err = (s, m, c, x) => { throw new HttpError(s, m, c, x); };
+
+/**
+ * gas2-mdl's login limit. Time is cut into 10-second windows counted from the moment a client first reached the
+ * instance's greeter (its hello), and each window takes 2 login tries. A try past that is refused and disables the next
+ * window (the rest of this one stays shut too); every further try while shut disables one more window (as many windows
+ * as tries over the limit). Kept per
+ * instance and client (its address), so someone else's wrong guesses never lock the owner out. On top of that, an
+ * instance takes at most GATE_INST_CAP tries per 10-second stretch from all clients together, so guessing from many
+ * addresses at once gains little (a refusal there only waits out that stretch: it disables nothing further).
+ */
+const GATE_WINDOW = 10000, GATE_TRIES = 2, GATE_INST_CAP = 10;
+class LoginGate {
+  constructor(now) { this.now = now || Date.now; this.m = new Map(); this.per = new Map(); }
+  key(id, client) { return id + '|' + (client || 'local'); }
+  /** the client reached the greeter: its windows count from now (the first time) */
+  touch(id, client) {
+    const k = this.key(id, client), t = this.now();
+    let r = this.m.get(k);
+    if (!r || (t - r.last > 3600e3 && t >= r.anchor + r.blockedUntil * GATE_WINDOW)) { r = { anchor: t, last: t, win: -1, n: 0, blockedUntil: 0 }; this.m.set(k, r); }
+    r.last = t;
+    if (this.m.size > 5000) for (const [kk, v] of this.m) if (t - v.last > 3600e3) this.m.delete(kk);
+    return r;
+  }
+  /** one login try: counted, or refused (429 'rate', with retryAfter seconds) */
+  check(id, client) {
+    const r = this.touch(id, client), t = this.now(), w = Math.floor((t - r.anchor) / GATE_WINDOW);
+    const refuse = () => { const ms = r.anchor + r.blockedUntil * GATE_WINDOW - t; err(429, 'too many login tries; wait', 'rate', { retryAfter: Math.max(1, Math.ceil(ms / 1000)) }); };
+    if (w < r.blockedUntil) { r.blockedUntil++; refuse(); } // a try while disabled is over the limit too
+    if (w !== r.win) { r.win = w; r.n = 0; }
+    r.n++;
+    if (r.n > GATE_TRIES) { r.blockedUntil = w + 2; refuse(); } // the rest of this window and the next one
+    // the instance's own cap, over every client (absolute 10-second stretches)
+    const stretch = Math.floor(t / GATE_WINDOW), p = this.per.get(id);
+    if (!p || p.stretch !== stretch) { this.per.set(id, { stretch, n: 1 }); if (this.per.size > 5000) this.per.clear(); return; }
+    if (++p.n > GATE_INST_CAP) err(429, 'too many login tries on this instance; wait', 'rate', { retryAfter: Math.max(1, Math.ceil(((stretch + 1) * GATE_WINDOW - t) / 1000)) });
+  }
+}
 
 function hashPassword(pw, salt) {
   salt = salt || crypto.randomBytes(16).toString('hex');
@@ -49,6 +86,15 @@ function checkPassword(pw, cred) {
   const h = crypto.scryptSync(String(pw == null ? '' : pw), cred.salt, 32);
   const want = Buffer.from(cred.hash, 'hex');
   return h.length === want.length && crypto.timingSafeEqual(h, want);
+}
+/** the same check off the main thread (logins: a guess never stalls the server) */
+function checkPasswordAsync(pw, cred) {
+  if (!cred) return Promise.resolve(true);
+  return new Promise((resolve, reject) => crypto.scrypt(String(pw == null ? '' : pw), cred.salt, 32, (e, h) => {
+    if (e) return reject(e);
+    const want = Buffer.from(cred.hash, 'hex');
+    resolve(h.length === want.length && crypto.timingSafeEqual(h, want));
+  }));
 }
 const uniq = a => Array.from(new Set(a));
 const maskScope = (scope, by) => by.includes('*') ? uniq(scope) : uniq(scope.includes('*') ? by : scope.filter(s => by.includes(s)));
@@ -63,7 +109,7 @@ class Instances {
     if (!this.list[ROOT]) this.list[ROOT] = { id: ROOT, name: 'root', created: Date.now(), caps: CAPS.slice(), variant: 'integrated', parent: null };
     this.tokens = new Map(); // token -> { inst, at }
     this.builds = new Map(); // builder -> temporary role space { caps: Set, scope: Set, selected, override }
-    this.attempts = new Map(); // inst -> { n, until } login throttling
+    this.gate = new LoginGate(); // gas2's login limit
     this.save();
   }
   save() { writeJSON(this.file, this.list); }
@@ -75,7 +121,7 @@ class Instances {
   need(id) { return this.get(id) || err(404, 'no such instance: ' + id, 'no-instance'); }
   public(id) {
     const i = this.need(id);
-    return { id: i.id, name: i.name, variant: i.variant, parent: i.parent || null, created: i.created, password: this.hasPassword(id), caps: this.caps(id), scope: this.scope(id), role: this.roleSpace(id) ? this.roleSpace(id).role : null };
+    return { id: i.id, name: i.name, greeting: i.greeting || '', variant: i.variant, parent: i.parent || null, created: i.created, password: this.hasPassword(id), caps: this.caps(id), scope: this.scope(id), role: this.roleSpace(id) ? this.roleSpace(id).role : null };
   }
 
   create(o) {
@@ -95,29 +141,29 @@ class Instances {
     for (const [t, v] of this.tokens) if (v.inst === id) this.tokens.delete(t);
     this.save();
   }
+  /** gas2's greeting for the instance: a line of text on its start screen ('' for none) */
+  setGreeting(id, text) { const i = this.need(id); i.greeting = String(text || '').replace(/\s+/g, ' ').trim().slice(0, 200); this.save(); }
   rename(id, name) { const i = this.need(id); i.name = String(name || '').slice(0, 60) || id; this.save(); }
   setVariant(id, v) { if (!VARIANTS.includes(v)) err(400, 'variant: ' + VARIANTS.join(' | ')); this.need(id).variant = v; this.save(); }
   setCaps(id, caps) {
     if (id === ROOT) err(400, 'the root instance keeps every capability');
     this.need(id).caps = uniq((caps || []).filter(c => CAPS.includes(c))); this.save();
   }
+  /** the root instance has its password: until then gas2 asks for one and nothing else is open */
+  rootReady() { return this.hasPassword(ROOT); }
   setPassword(id, pw) {
     this.need(id);
+    if (id === ROOT && (pw == null || pw === '')) err(400, 'the root instance keeps a password', 'root-password');
     if (pw == null || pw === '') fs.rmSync(this.credFile(id), { force: true });
     else writeJSON(this.credFile(id), hashPassword(pw));
     for (const [t, v] of this.tokens) if (v.inst === id) this.tokens.delete(t);
   }
   /** -> token (also for instances without a password) */
-  login(id, pw) {
+  /** trusted: the server's own sign-in with a password it was just given to set (not a guess), outside the limit */
+  async login(id, pw, client, trusted) {
     this.need(id);
-    const a = this.attempts.get(id);
-    if (a && a.until > Date.now()) err(429, 'too many attempts; wait a moment', 'throttled');
-    if (!checkPassword(pw, this.cred(id))) {
-      const n = (a ? a.n : 0) + 1;
-      this.attempts.set(id, { n, until: n >= 5 ? Date.now() + 30000 : 0 });
-      err(403, 'wrong password', 'password');
-    }
-    this.attempts.delete(id);
+    if (this.hasPassword(id) && !trusted) this.gate.check(id, client); // every try counts, right or wrong
+    if (!(await checkPasswordAsync(pw, this.cred(id)))) err(403, 'wrong password', 'password');
     const token = crypto.randomBytes(24).toString('base64url');
     this.tokens.set(token, { inst: id, at: Date.now() });
     return token;
@@ -238,4 +284,4 @@ class Instances {
   setSession(on) { this.settings.session = !!on; this.builds.clear(); this.saveSettings(); }
 }
 
-module.exports = { Instances, HttpError, CAPS, DEFAULT_CAPS, VARIANTS, ROOT, SOURCE_TAGS, hashPassword, checkPassword };
+module.exports = { Instances, LoginGate, GATE_WINDOW, GATE_TRIES, GATE_INST_CAP, HttpError, CAPS, DEFAULT_CAPS, VARIANTS, ROOT, SOURCE_TAGS, hashPassword, checkPassword };
