@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>sboard</title>
+<style>
+:root { --bg:#f4f1ea; --fg:#1d1d1f; --panel:#fffdf8; --panel2:#ece7dc; --line:#d6cfc0; --muted:#6b6457; --accent:#c2552d; --accent-hi:#d8714c; --accent-lo:#9c4021; --accent-fg:#fff; --point:#1f7a6d; --paper:#ffffff; --danger:#c0392b; }
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); font: 15px/1.35 system-ui, -apple-system, "Segoe UI", "Noto Sans KR", sans-serif; overflow: hidden; touch-action: none; user-select: none; -webkit-user-select: none; }
+button { font: inherit; color: inherit; background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; cursor: pointer; }
+button:active, button.on { background: var(--accent); color: var(--accent-fg); border-color: var(--accent-lo); }
+button.primary { background: var(--accent); color: var(--accent-fg); border-color: var(--accent-lo); }
+input, select, textarea { font: inherit; color: var(--fg); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 5px 7px; user-select: text; -webkit-user-select: text; }
+.hidden { display: none !important; }
+/* ---- greeter (gas2-mdl) ---- */
+#greeter { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; background: radial-gradient(circle at 30% 20%, var(--panel) 0, var(--bg) 70%); z-index: 50; }
+#greeter .clock { font-size: 64px; font-weight: 300; letter-spacing: 2px; }
+#greeter .date { color: var(--muted); }
+#greeter .who { font-size: 22px; font-weight: 600; }
+#greeter .who small { display: block; font-weight: 400; font-size: 14px; color: var(--muted); text-align: center; }
+#greeter .tip { max-width: 420px; text-align: center; color: var(--muted); font-size: 14px; min-height: 2.6em; }
+#greeter form { display: flex; gap: 8px; }
+#greeter .err { color: var(--danger); min-height: 1.2em; }
+#greeter .themebtn { position: absolute; top: 14px; right: 14px; }
+/* ---- pad ---- */
+#pad { position: fixed; inset: 0; display: flex; flex-direction: column; }
+#topbar { display: flex; align-items: center; gap: 6px; padding: 6px 8px; background: var(--panel); border-bottom: 1px solid var(--line); min-height: 46px; }
+#topbar .title { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 13px; color: var(--muted); }
+#topbar .title b { color: var(--fg); font-size: 15px; }
+#topbar .badge { display: inline-block; min-width: 1.6em; padding: 0 5px; border-radius: 10px; background: var(--point); color: #fff; font-size: 12px; text-align: center; }
+#main { flex: 1; display: flex; min-height: 0; position: relative; }
+#stage { flex: 1; position: relative; overflow: hidden; background: var(--bg); }
+#stage canvas { position: absolute; left: 0; top: 0; touch-action: none; }
+#side { width: 300px; border-left: 1px solid var(--line); background: var(--panel); display: flex; flex-direction: column; min-height: 0; }
+#menuPop { position: absolute; right: 10px; top: 10px; width: min(380px, calc(100% - 20px)); height: min(520px, calc(100% - 20px)); background: var(--panel); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 8px 30px rgba(0,0,0,.18); display: flex; flex-direction: column; z-index: 10; }
+.menu { flex: 1; display: flex; flex-direction: column; min-height: 0; padding: 6px; gap: 6px; }
+.menu .crumb { display: flex; gap: 6px; align-items: center; font-size: 13px; color: var(--muted); }
+.menu .crumb b { color: var(--fg); flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.menu .area { flex: 1; position: relative; display: flex; flex-direction: column; min-height: 0; }
+.menu .scroll { height: 22px; display: flex; align-items: center; justify-content: center; color: var(--muted); font-size: 12px; border-radius: 6px; }
+.menu .scroll.live { background: var(--panel2); cursor: pointer; }
+.menu .grid { flex: 1; display: grid; grid-template-columns: 1fr 1fr; grid-auto-rows: minmax(0, 1fr); gap: 6px; min-height: 0; }
+.menu .tile { display: flex; flex-direction: column; justify-content: center; align-items: center; text-align: center; padding: 4px; border-radius: 10px; background: var(--panel2); border: 1px solid var(--line); cursor: pointer; overflow: hidden; font-size: 14px; }
+.menu .tile.wide { grid-column: span 2; }
+.menu .tile .ic { font-size: 20px; line-height: 1.1; }
+.menu .tile .v { font-size: 12px; color: var(--muted); }
+.menu .tile.cur { background: var(--accent); color: var(--accent-fg); border-color: var(--accent-lo); }
+.menu .tile.cur .v { color: var(--accent-fg); }
+.menu .tile.act { border-color: var(--point); box-shadow: inset 0 0 0 2px var(--point); }
+.menu .zoom { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; background: rgba(0,0,0,.08); border-radius: 10px; }
+.menu .zoom .tile { width: 70.7%; height: 70.7%; background: var(--accent); color: var(--accent-fg); border-color: var(--accent-lo); }
+.menu .zoom .tile .d { font-size: 13px; margin-top: 6px; opacity: .9; padding: 0 8px; }
+.menu .param { flex: 1; display: flex; flex-direction: column; gap: 8px; padding: 4px; overflow: auto; }
+.menu .param .row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.menu .param .big { font-size: 26px; text-align: center; padding: 10px; background: var(--panel2); border-radius: 10px; }
+#quiver { display: flex; gap: 6px; padding: 6px; background: var(--panel); border-top: 1px solid var(--line); }
+#quiver .cur { flex: 1; }
+#quiverPanel { position: absolute; left: 8px; right: 8px; bottom: 6px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 8px; display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; box-shadow: 0 6px 24px rgba(0,0,0,.18); z-index: 12; }
+#quiverPanel .lbl { font-size: 11px; color: var(--muted); display: block; }
+#toast { position: fixed; left: 50%; bottom: 76px; transform: translateX(-50%); background: var(--fg); color: var(--bg); padding: 8px 14px; border-radius: 8px; border-left: 5px solid var(--point); max-width: 90%; z-index: 60; font-size: 14px; }
+#dialog { position: fixed; inset: 0; background: rgba(0,0,0,.35); display: flex; align-items: center; justify-content: center; z-index: 40; }
+#dialog .box { background: var(--panel); border-radius: 14px; padding: 14px; width: min(560px, 94vw); max-height: 90vh; overflow: auto; display: flex; flex-direction: column; gap: 10px; }
+#dialog .box h3 { margin: 0; font-size: 16px; }
+#dialog .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+#dialog .k6 { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; }
+#dialog .k6 button { aspect-ratio: 1; font-size: 20px; }
+#dialog .k6.wide { grid-template-columns: repeat(4, 1fr); }
+#dialog .k6.wide button { aspect-ratio: 2.2; font-size: 17px; }
+#dialog .list { display: flex; flex-direction: column; gap: 6px; max-height: 46vh; overflow: auto; }
+#dialog .list button { text-align: left; }
+#dialog textarea { min-height: 120px; }
+/* ---- viewer overlays (segObj, plc, explorer) ---- */
+#viewer { position: fixed; inset: 0; background: var(--bg); z-index: 30; display: flex; flex-direction: column; }
+#viewer .bar { display: flex; gap: 8px; padding: 8px; align-items: center; background: var(--panel); border-bottom: 1px solid var(--line); }
+#viewer .bar b { flex: 1; }
+#viewer .body { flex: 1; overflow: auto; padding: 12px; user-select: text; -webkit-user-select: text; }
+#viewer .body img, #viewer .body video { max-width: 100%; }
+#viewer .body iframe { width: 100%; height: 100%; border: 0; background: #fff; }
+.feed .post { border: 1px solid var(--line); border-radius: 10px; padding: 10px; margin-bottom: 10px; background: var(--panel); }
+.feed .post .n { color: var(--muted); font-size: 12px; }
+.feed a { color: var(--point); }
+/* ---- witmed ---- */
+#witmed { position: fixed; inset: 0; z-index: 35; display: flex; flex-direction: column; background: var(--wm-bg, #1e1f22); color: var(--wm-fg, #ddd); font: 15px/1.3 ui-monospace, "SF Mono", Menlo, Consolas, "D2Coding", monospace; }
+#witmed .bar { display: flex; gap: 4px; padding: 4px; overflow-x: auto; background: rgba(127,127,127,.15); flex: none; }
+#witmed .bar button { font: 13px ui-monospace, monospace; padding: 4px 8px; background: rgba(127,127,127,.2); color: inherit; border-color: rgba(127,127,127,.35); white-space: nowrap; }
+#witmed .bar button.on { background: var(--accent); }
+#witmed.bar-bottom { flex-direction: column-reverse; }
+#witmed.bar-left, #witmed.bar-right { flex-direction: row; }
+#witmed.bar-right { flex-direction: row-reverse; }
+#witmed.bar-left .bar, #witmed.bar-right .bar { flex-direction: column; overflow-y: auto; overflow-x: hidden; }
+#witmed .scr { flex: 1; overflow: hidden; position: relative; padding: 4px; white-space: pre; }
+#witmed .ln { height: 1.3em; }
+#witmed .g { color: var(--wm-gut, #777); }
+#witmed .cur { background: var(--wm-caret, #f5c400); color: #000; }
+#witmed .win { background: var(--wm-win, rgba(80,120,200,.28)); }
+#witmed .wst { background: var(--wm-st, rgba(80,120,200,.5)); }
+#witmed .st { background: rgba(127,127,127,.25); }
+#witmed .mk { background: rgba(240,140,0,.45); }
+#witmed .acl { position: absolute; background: var(--wm-bg, #1e1f22); border: 1px solid rgba(127,127,127,.5); z-index: 2; }
+#witmed .acl div.sel { background: var(--accent); color: #fff; }
+#witmed .measure { position: absolute; visibility: hidden; white-space: pre; }
+#witmed input.tf { margin: 4px; font: inherit; }
+/* ---- display (output end) ---- */
+#display { position: fixed; inset: 0; background: #000; }
+#display canvas { position: absolute; }
+#display .ctl { position: absolute; right: 8px; bottom: 8px; display: flex; gap: 6px; opacity: .25; }
+#display .ctl:hover { opacity: 1; }
+</style>
+</head>
+<body>
+<div id="greeter" class="hidden"></div>
+<div id="pad" class="hidden">
+  <div id="topbar">
+    <button id="bClear" title="지우기: 커밋하지 않은 입력과 로컬 프리뷰를 지움">지우기</button>
+    <div class="title" id="title"></div>
+    <span class="badge hidden" id="dirty"></span>
+    <button id="bCommit" class="primary">커밋</button>
+    <button id="bFlip" title="짧게: 플립 · 길게: 커밋 후 종료">플립</button>
+    <button id="bMenu">☰</button>
+  </div>
+  <div id="main">
+    <div id="stage"><canvas id="cv"></canvas><canvas id="ov"></canvas></div>
+    <div id="side" class="hidden"></div>
+    <div id="menuPop" class="hidden"></div>
+  </div>
+  <div id="quiver"></div>
+</div>
+<div id="display" class="hidden"></div>
+<div id="dialog" class="hidden"></div>
+<div id="viewer" class="hidden"></div>
+<div id="witmed" class="hidden"></div>
+<div id="toast" class="hidden"></div>
+<script src="../shared/codec.js"></script>
+<script src="../shared/raster.js"></script>
+<script src="../shared/history.js"></script>
+<script src="../shared/names.js"></script>
+<script src="../shared/shapes.js"></script>
+<script src="../shared/calc.js"></script>
+<script src="base.js"></script>
+<script src="../shared/syntax.js"></script>
+<script src="../shared/witmed.js"></script>
+<script src="render.js"></script>
+<script src="app.js"></script>
+<script src="tools.js"></script>
+<script src="menu.js"></script>
+<script src="features.js"></script>
+<script src="witmed-view.js"></script>
+<script src="boot.js"></script>
+</body>
+</html>

@@ -1,0 +1,340 @@
+/* sboard pad: the point-and-flip menu, quiver (quick function history) and the top bar.
+ *
+ * Menus are tiles (square, or wide rectangles): at most 8 slots a page; more are reached through the scroll areas above
+ * and below. Choosing an entry that changes the canvas / a segment / a snippet directly first enlarges it to half the
+ * menu area, in the middle, with its description: tap it again to run it, anywhere else to go back. Moving between
+ * menus, changing a parameter and entries that only run a function (no tool) run at once. */
+(function (root) {
+  'use strict';
+  const SB = root.SB, S = SB.S, App = SB.App, Tools = SB.Tools, { h, toast } = SB.util;
+  const UI = SB.UI = {};
+  const F = () => SB.Features;
+  const st = () => S.settings;
+  const save = () => { App.save(); App.render(); };
+
+  /* ---------------- node constructors ---------------- */
+  const sub = (id, label, icon, items, o) => Object.assign({ id, label, icon, kind: 'sub', items }, o);
+  const tool = (id, label, icon, o) => Object.assign({ id, label, icon, kind: 'tool', run: () => Tools.set(id), cur: () => S.tool === id && !S.pick }, o);
+  const act = (id, label, icon, run, o) => Object.assign({ id, label, icon, kind: 'action', run }, o);
+  const chg = (id, label, icon, desc, run, o) => Object.assign({ id, label, icon, kind: 'change', desc, run }, o);
+  const param = (id, label, icon, p, o) => Object.assign({ id, label, icon, kind: 'param', param: p, value: () => fmtParam(p) }, o);
+  const num = (id, label, icon, get, set, o) => param(id, label, icon, Object.assign({ type: 'num', get, set: v => { set(v); save(); }, step: 1, min: 0, max: 1e9 }, o));
+  const bool = (id, label, icon, get, set) => param(id, label, icon, { type: 'bool', get, set: v => { set(v); save(); } });
+  const choice = (id, label, icon, get, set, choices) => param(id, label, icon, { type: 'choice', get, set: v => { set(v); save(); }, choices });
+  const textp = (id, label, icon, get, set, o) => param(id, label, icon, Object.assign({ type: 'text', get, set: v => { set(v); save(); } }, o));
+  function fmtParam(p) {
+    const v = p.get();
+    if (p.type === 'bool') return v ? _t('켬') : _t('끔');
+    if (p.type === 'choice') { const c = p.choices().find(x => x[0] === v); return c ? c[1] : String(v); }
+    if (p.type === 'num') return String(+(+v).toFixed(2));
+    return String(v == null ? '' : v).slice(0, 18);
+  }
+  const advas = () => { const c = App.canvasInfo(); return !!(c && c.kind === 'advas'); };
+  const segObjOn = () => { const c = App.canvasInfo(); return !!(c && c.segObj); };
+  const isRoot = () => SB.Net.inst === 'root';
+  const session = () => !!(S.info && S.info.session);
+
+  /* ---------------- the menu tree ---------------- */
+  function tree() {
+    const radius = (id, label, obj, k) => num(id, label, '◎', () => st()[obj][k], v => { st()[obj][k] = v; }, { step: 0.5, min: 0, max: 400 });
+    return sub('root', 'sboard', '☰', [
+      sub('m-draw', _t('그리기'), '✎', [
+        tool('draw', 'draw', '✎', { desc: 'di-radial' }), tool('erase', 'erase', '⌫'), tool('modify', 'modify', '✐'),
+        sub('m-brush', _t('브러시 설정'), '◎', [
+          radius('b-out', _t('펜 외부 반지름'), 'brush', 'rOut'), radius('b-in', _t('펜 내부 반지름'), 'brush', 'rIn'),
+          textp('b-color', _t('펜 색'), '🎨', () => st().brush.color, v => { st().brush.color = v; }, { color: true }),
+          radius('e-out', _t('지우개 외부 반지름'), 'eraser', 'rOut'), radius('e-in', _t('지우개 내부 반지름'), 'eraser', 'rIn'),
+          radius('m-er', _t('modify 지울 반지름'), 'modify', 'rErase'), radius('m-dr', _t('modify 그릴 반지름'), 'modify', 'rDraw'),
+        ]),
+        sub('m-advas', _t('advas 브러시'), '🖌', () => advas() ? [
+          tool('brush', _t('advas 브러시'), '🖌'),
+          choice('a-kind', _t('브러시 종류'), '◐', () => st().advas.kind, v => { st().advas.kind = v; }, () => ['flat', 'scratch', 'soft', 'soft-pastel', 'soft-alpha', 'scribe'].map(k => [k, k])),
+          sub('m-arad', _t('브러시 반지름'), '◎', [
+            choice('a-preset', _t('프리셋'), '①', () => st().advas.r, v => { st().advas.r = v; }, () => [1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64].map(n => [n, String(n)])),
+            num('a-r', _t('직접 입력 (0.01 단위)'), '±', () => st().advas.r, v => { st().advas.r = Math.round(v * 100) / 100; }, { step: 0.01, min: 0.01, max: 500, steps: [0.01, 0.1, 1, 10] }),
+            act('a-tap', _t('점을 찍어 설정'), '•', () => F().radiusPanel('tap')), act('a-circle', _t('원을 그려 설정'), '◯', () => F().radiusPanel('circle')),
+            textp('a-fn', _t('반지름 함수 f(r)'), 'ƒ', () => st().advas.rFn, v => { st().advas.rFn = v || 'r'; }),
+            choice('a-pick', _t('원 인식값'), '≈', () => st().advas.pick, v => { st().advas.pick = v; }, () => [['min', _t('최솟값')], ['median', _t('중간값')], ['max', _t('최댓값')]]),
+          ]),
+          textp('a-color', _t('색 (html 색상)'), '🎨', () => st().advas.color, v => { st().advas.color = v; }, { color: true }),
+          textp('a-colors', _t('scratch 색 목록'), '🌈', () => st().advas.colors, v => { st().advas.colors = v; }),
+          num('a-slope', _t('그라데이션 기울기'), '⟋', () => st().advas.slope, v => { st().advas.slope = v; }, { step: 0.1, min: 0.05, max: 20 }),
+          bool('a-shuffle', _t('색 순서 셔플'), '🔀', () => st().advas.shuffle, v => { st().advas.shuffle = v; }),
+        ] : [act('a-none', _t('advas 캔버스에서만 쓸 수 있습니다'), 'ⓘ', () => toast(_t('캔버스 메뉴에서 advas로 전환하거나 advas 캔버스를 만드세요')), { wide: true })]),
+      ]),
+      sub('m-tools', _t('그림 도구'), '📐', [
+        tool('lineSrc', 'line src', 'S'), tool('lineDst', 'line dst', 'D'),
+        chg('lineDraw', 'line draw', '╱', _t('src 점과 dst 점을 가능한 모든 직선으로 연결합니다'), () => Tools.lineDraw()),
+        act('lineClear', 'line buf clear', '⌧', () => Tools.lineClear()),
+        bool('autoClear', _t('line draw 후 자동 비우기'), '↺', () => st().autoClearLines, v => { st().autoClearLines = v; }),
+        tool('cont', 'continuous line', '〰', { desc: _t('도구 선택을 해제하면 선이 그려집니다') }),
+        num('lineR', _t('선 반지름'), '◎', () => st().lineR, v => { st().lineR = v; }, { step: 0.5, min: 0.5, max: 200 }),
+        sub('m-shape', _t('도형 (shape)'), '◇', () => Object.entries(root.SBShapes.KINDS).map(([k, K]) =>
+          Object.assign(tool('shape:' + k, K.label, K.icon, { desc: K.steps.join(' → ') }), { run: () => { S.shapeKind = k; Tools.set('shape'); toast(K.steps.join(' → ')); }, cur: () => S.tool === 'shape' && S.shapeKind === k }))
+          .concat([num('angle', _t('각도'), '∠', () => st().angle, v => { st().angle = v; }, { step: 1, min: 0, max: 360 }),
+            choice('angleUnit', _t('각도 단위'), '°', () => st().angleUnit, v => { st().angleUnit = v; }, () => [['deg', _t('육십분법')], ['rad', _t('라디안')]])])),
+        tool('text', 'text', 'T'),
+        num('textSize', _t('글자 크기'), 'Aa', () => st().text.size, v => { st().text.size = v; }, { step: 2, min: 6, max: 400 }),
+        textp('textColor', _t('글자 색'), '🎨', () => st().text.color, v => { st().text.color = v; }, { color: true }),
+      ]),
+      sub('m-cs', _t('캔버스 / 세그먼트'), '▦', [
+        sub('m-canvas', _t('캔버스'), '▭', () => [
+          sub('m-canvases', _t('캔버스 목록'), '☷', () => S.canvases.map(c => act('open:' + c.id, c.name, c.kind === 'advas' ? '🖌' : '▭', () => App.openCanvas(c.id), { cur: () => S.cid === c.id, value: () => `${c.w}×${c.h}`, wide: true }))),
+          chg('canvasNew', 'create canvas', '＋', _t('새 캔버스를 만듭니다 (이름 지정 또는 랜덤 이름)'), () => F().createCanvas('canvas')),
+          chg('advasNew', _t('advas 캔버스 만들기'), '🖌', _t('고급 브러시를 쓰는 advas 캔버스를 만듭니다'), () => F().createCanvas('advas')),
+          chg('canvasRename', 'rename canvas', '✎', _t('현재 캔버스 이름을 바꿉니다'), () => F().renameCanvas()),
+          sub('m-csize', 'resize canvas', '⤢', [
+            num('cw', _t('너비'), '↔', () => F().csize().w, v => { F().csize().w = Math.max(1, Math.round(v)); }, { step: 10, min: 1, steps: [1, 10, 100] }),
+            num('ch', _t('높이'), '↕', () => F().csize().h, v => { F().csize().h = Math.max(1, Math.round(v)); }, { step: 10, min: 1, steps: [1, 10, 100] }),
+            chg('csizeApply', _t('크기 적용'), '✓', _t('캔버스 크기를 바꿉니다 (히스토리에 기록)'), () => F().resizeCanvas(), { wide: true }),
+          ]),
+          chg('migrate', 'continue in a new canvas', '⇥', _t('최신 상태를 새 캔버스에 압축 스냅샷으로 복제해 계속합니다'), () => F().migrate()),
+          chg('toAdvas', _t('advas로 전환'), '🖌', _t('현재 캔버스를 advas 캔버스로 전환한 새 캔버스를 만듭니다'), () => F().migrate('advas'), { when: () => !advas() }),
+          chg('canvasSnippet', 'canvas to snippet', '✂', _t('모든 세그먼트를 임시로 합쳐 스니펫으로 저장합니다'), () => F().canvasToSnippet()),
+          chg('canvasDel', 'remove canvas', '🗑', _t('현재 캔버스를 삭제합니다 (sys/destructive)'), () => F().removeCanvas()),
+          act('explorer', _t('히스토리 탐색기'), '⏱', () => F().explorer()),
+          chg('srcGC', _t('세그먼트 원본 정리 (GC)'), '🧹', _t('어떤 참조도 남지 않은 세그먼트 원본을 서버에서 지웁니다'), () => F().sourceGC()),
+        ]),
+        sub('m-seg', _t('세그먼트'), '▣', [
+          tool('select', 'select', '☝'), tool('selectAdd', 'select add', '☝＋'), act('unselect', 'unselect segment', '✕', () => App.unselect()),
+          bool('selShown', _t('select add 선택 표시'), '◻', () => st().selectAddShown, v => { st().selectAddShown = v; }),
+          chg('segNew', 'create segment', '＋', _t('좌측 상단, 우측 하단을 찍어 빈 세그먼트를 만듭니다'), () => F().segCreate()),
+          chg('segDel', 'remove segment', '🗑', _t('선택한 세그먼트를 지웁니다'), () => F().segRemove()),
+          chg('segResize', 'resize segment', '⤡', _t('새 우측 하단을 찍습니다 (좌측 상단 기준, 줄이면 잘림)'), () => F().segResize()),
+          chg('segPos', 'set segment position', '✥', _t('새 좌측 상단을 찍습니다'), () => F().segMove()),
+          chg('segDup', 'duplicate segment', '⧉', _t('복제할 위치(좌측 상단)를 찍습니다'), () => F().segDup()),
+          chg('segMerge', 'merge segments', '⊕', _t('선택한 세그먼트들을 첫 번째 선택에 합칩니다'), () => F().segMerge()),
+          chg('segSub', 'subtract segments', '⊖', _t('첫 번째 선택에서 나머지와 겹치는 부분을 지웁니다'), () => F().segSubtract()),
+          chg('segTop', 'put segment on top', '⤒', _t('맨 위로'), () => F().segOrder('top')), chg('segBottom', 'put segment on bottom', '⤓', _t('맨 아래로'), () => F().segOrder('bottom')),
+          chg('segSnip', 'save segment as snippet', '✂', _t('선택한 세그먼트를 스니펫으로 저장합니다'), () => F().segToSnippet()),
+          chg('snipLoad', 'load snippet as segment', '📥', _t('스니펫을 골라 위치를 찍습니다'), () => F().snippetLoad()),
+        ]),
+        sub('m-dyn', 'segment dynamics', '⚙', [
+          bool('dynOn', _t('segment dynamics'), '⚙', () => st().dyn.enabled, v => { st().dyn.enabled = v; }),
+          bool('defOn', 'default segment', '◼', () => st().dyn.defaultOn, v => { st().dyn.defaultOn = v; }),
+          chg('defDetach', 'detach default segment', '⇱', _t('기본 세그먼트를 일반 세그먼트로 바꾸고 새로 만듭니다'), () => F().defaultDetach()),
+          chg('defClear', 'clear default segment', '⌧', _t('기본 세그먼트를 지우고 새로 만듭니다'), () => F().defaultClear()),
+          chg('mergeAll', 'merge all into default segment', '⊕', _t('모든 일반 세그먼트를 기본 세그먼트에 합칩니다'), () => F().mergeIntoDefault(false)),
+          chg('mergeSmall', 'merge small segments', '⊕·', _t('지정한 크기 이하의 세그먼트만 합칩니다'), () => F().mergeIntoDefault(true)),
+          num('smallLim', _t('작은 세그먼트 기준 (px)'), '▫', () => st().dyn.small, v => { st().dyn.small = v; }, { step: 8, min: 1 }),
+          chg('capture', 'capture into a new segment', '⧈', _t('첫 선택(마스크)과 겹치는 나머지 선택의 내용을 새 세그먼트로 분리합니다'), () => F().capture()),
+          chg('extract', 'extract segment', '⬚', _t('좌측 상단/우측 하단으로 고른 영역을 새 세그먼트로 떼어냅니다'), () => F().extract()),
+        ]),
+        sub('m-virtual', _t('가상 세그먼트'), '👻', [
+          bool('vMode', _t('가상 세그먼트로 그리기'), '👻', () => st().virtualMode, v => { st().virtualMode = v; }),
+          chg('vToCommon', _t('일반 세그먼트로 전환'), '⇪', _t('선택한 가상 세그먼트를 새 일반 세그먼트로 만듭니다'), () => F().virtualToCommon()),
+          chg('vDel', _t('가상 세그먼트 지우기'), '🗑', _t('선택한 가상 세그먼트를 지웁니다'), () => F().segRemove()),
+          act('vExplorer', _t('가상 히스토리 탐색'), '⏱', () => F().explorer('virtual')),
+        ]),
+        sub('m-snip', _t('스니펫'), '✂', () => F().snippetMenu()),
+        sub('m-obj', 'segObj', '📦', () => segObjOn() ? [
+          chg('objUp', _t('파일 올리기'), '⬆', _t('파일을 고른 뒤 위치를 찍습니다 (용량 초과 시 가상 segObj)'), () => F().objUpload()),
+          tool('open', _t('segObj 열기'), '👁'),
+          chg('plcNew', _t('새 plc (Penless Canvas)'), '🗂', _t('피드형 segObj를 만듭니다'), () => F().plcNew()),
+          act('vobjList', _t('가상 segObj 목록'), '📦', () => F().vobjList()),
+        ] : [act('objNone', _t('segObj가 켜진 캔버스에서만 쓸 수 있습니다'), 'ⓘ', () => toast(_t('캔버스를 만들 때 segObj 지원을 켜세요')), { wide: true }), tool('open', _t('첨부 열기'), '👁')]),
+      ]),
+      sub('m-vp', _t('뷰포트'), '🔍', [
+        sub('m-vpm', 'viewport', '⬚', [
+          num('vpw', _t('뷰포트 너비'), '↔', () => F().vpSize().w, v => { F().vpSize().w = Math.max(8, Math.round(v)); F().vpDraft(); }, { step: st().vpStep, min: 8, steps: [10, 40, 100] }),
+          num('vph', _t('뷰포트 높이'), '↕', () => F().vpSize().h, v => { F().vpSize().h = Math.max(8, Math.round(v)); F().vpDraft(); }, { step: st().vpStep, min: 8, steps: [10, 40, 100] }),
+          act('vpOn', 'enable viewport', '⊕', () => F().vpEnable()), act('vpPos', 'set viewport position', '✥', () => F().vpEnable(true)),
+          act('vpResize', 'resize viewport', '⤢', () => F().vpResize()), act('vpOff', 'disable viewport', '⊖', () => F().vpDisable()),
+        ]),
+        sub('m-avp', 'auto viewport', '⚡', [
+          act('avpCreate', 'create viewport', '⊕', () => F().autovp('create')),
+          act('avpL', _t('← 스크롤'), '←', () => F().autovp('scroll', -1, 0)), act('avpR', _t('→ 스크롤'), '→', () => F().autovp('scroll', 1, 0)),
+          act('avpU', _t('↑ 스크롤'), '↑', () => F().autovp('scroll', 0, -1)), act('avpD', _t('↓ 스크롤'), '↓', () => F().autovp('scroll', 0, 1)),
+          choice('avpK', _t('스크롤 단위 1/K'), 'K', () => st().autovp.ks || 2, v => { st().autovp.ks = v; }, () => [2, 4, 8].map(k => [k, '1/' + k])),
+          choice('avpKx', _t('가로 스케일 1/K'), '↔', () => st().autovp.kx, v => { st().autovp.kx = v; }, () => [1, 2, 4, 8, 16, 32, 64].map(k => [k, '1/' + k])),
+          choice('avpKy', _t('세로 스케일 1/K'), '↕', () => st().autovp.ky, v => { st().autovp.ky = v; }, () => [1, 2, 4, 8, 16, 32, 64].map(k => [k, '1/' + k])),
+          act('avpResize', 'resize viewport', '⤢', () => F().autovp('resize')), act('avpModify', 'modify viewport geometry', '⤡', () => F().autovp('modify')),
+          choice('avpAnchor', 'set anchor point', '⚓', () => st().autovp.anchor, v => { st().autovp.anchor = v; }, () => [['tl', _t('위 왼쪽')], ['tr', _t('위 오른쪽')], ['bl', _t('아래 왼쪽')], ['br', _t('아래 오른쪽')]]),
+          act('vpOff2', 'disable viewport', '⊖', () => F().vpDisable()),
+        ]),
+      ]),
+      sub('m-x', _t('교환'), '⇄', [
+        chg('expCanvas', _t('캔버스 내보내기'), '⬇', _t('skbd / sbml / png / jpeg / webp / pdf'), () => F().exportCanvas()),
+        chg('expSeg', _t('세그먼트 내보내기'), '⬇▣', _t('선택한 세그먼트를 내보냅니다'), () => F().exportSegment()),
+        chg('expSnip', _t('스니펫 내보내기'), '⬇✂', _t('스니펫을 골라 내보냅니다'), () => F().exportSnippet()),
+        chg('import', _t('가져오기'), '⬆', _t('skbd/sbml 캔버스·스니펫, 그 밖의 파일은 attachment 세그먼트'), () => F().importFile()),
+        choice('storage', _t('데이터 저장 방식'), '💾', () => st().storage, v => { st().storage = v; F().storageChanged(); }, () => [['cache', 'cache-oriented'], ['file', 'file-oriented']]),
+        act('saveClient', _t('저장 (클라이언트 sbml)'), '💾', () => F().saveClientFile()),
+        act('loadClient', _t('클라이언트 데이터 불러오기'), '📂', () => F().loadClientFile()),
+      ]),
+      sub('m-calc', _t('계산'), '∑', [
+        act('calc', _t('공학 계산기'), '🧮', () => F().calculator()),
+        act('graph', _t('그래프'), '📈', () => F().graph()),
+      ]),
+      sub('m-set', _t('설정'), '⚙', () => [
+        choice('variant', _t('입력단 유형'), '▤', () => App.variant(), v => { F().setVariant(v); }, () => ['integrated', 'synced', 'local-cached', 'dedicated'].map(k => [k, k])),
+        sub('m-theme', _t('색 테마'), '🎨', () => F().themeMenu()),
+        sub('m-inst', _t('인스턴스'), '🍱', () => F().instanceMenu()),
+        bool('autoFlip', _t('커밋 후 자동 플립 (출력단)'), '⟳', () => !!(S.info && S.info.autoFlip), v => F().setAutoFlip(v), { when: isRoot }),
+        sub('m-admin', _t('루트 관리'), '👑', () => F().adminMenu(), { when: isRoot }),
+        sub('m-session', 'skbd-session', '🏛', () => F().sessionMenu(), { when: () => isRoot() || session() }),
+        act('logout', _t('로그아웃'), '⎋', () => F().logout()),
+      ]),
+      act('undo', _t('실행 취소'), '↶', () => App.undo()), act('redo', _t('다시 실행'), '↷', () => App.redo()),
+    ]);
+  }
+  UI.tree = tree;
+
+  /* ---------------- the menu engine ---------------- */
+  const SLOTS = 8;
+  const M = { stack: [], page: 0, zoom: null, param: null };
+  const itemsOf = n => (typeof n.items === 'function' ? n.items() : n.items || []).filter(x => !x.when || x.when());
+  const registry = new Map();
+  function register(n) { if (!n || registry.has(n.id)) return; registry.set(n.id, n); if (Array.isArray(n.items)) n.items.forEach(register); }
+  UI.fn = id => registry.get(id);
+  function current() { if (!M.stack.length) { const t = tree(); register(t); M.stack = [t]; } return M.stack[M.stack.length - 1]; }
+  function pages(items) {
+    const out = [[]]; let used = 0;
+    for (const it of items) { const w = it.wide ? 2 : 1; if (used + w > SLOTS) { out.push([]); used = 0; } out[out.length - 1].push(it); used += w; }
+    return out;
+  }
+  function container() {
+    const side = ['local-cached', 'dedicated'].includes(App.variant());
+    return document.getElementById(side ? 'side' : 'menuPop');
+  }
+  UI.toggleMenu = function (on) {
+    const pop = document.getElementById('menuPop');
+    pop.classList.toggle('hidden', on == null ? !pop.classList.contains('hidden') : !on);
+    UI.refresh();
+  };
+  UI.layout = function () {
+    const side = ['local-cached', 'dedicated'].includes(App.variant());
+    document.getElementById('side').classList.toggle('hidden', !side);
+    if (side) document.getElementById('menuPop').classList.add('hidden');
+    document.getElementById('bMenu').classList.toggle('hidden', side);
+    App.resize();
+  };
+  function choose(n) {
+    if (n.kind === 'sub') { M.stack.push(n); M.page = 0; M.zoom = null; M.param = null; register(n); return UI.refresh(); }
+    if (n.kind === 'param') { M.param = n; return UI.refresh(); }
+    if (n.kind === 'change' && M.zoom !== n) { M.zoom = n; return UI.refresh(); }
+    M.zoom = null;
+    run(n);
+  }
+  function run(n) {
+    try {
+      const area = M.stack.map(x => x.id).find(id => AREA_OF[id]);
+      if (area) UI.used(AREA_OF[area], n.id);
+      const r = n.run && n.run();
+      if (r && r.catch) r.catch(e => toast(e.message)).then(() => UI.refresh());
+    } catch (e) { toast(e.message); }
+    if (n.kind === 'tool' && !['local-cached', 'dedicated'].includes(App.variant())) UI.toggleMenu(false);
+    UI.refresh();
+  }
+  const AREA_OF = { 'm-draw': 'draw', 'm-tools': 'tools', 'm-cs': 'segment', 'm-vp': 'viewport', 'm-x': 'exchange', 'm-calc': 'calc' };
+  function tile(n, cur) {
+    const t = h('div', { class: 'tile' + (n.wide ? ' wide' : '') + (cur ? ' cur' : '') + (n.kind === 'change' ? ' act' : '') },
+      h('div', { class: 'ic' }, n.icon || '•'), h('div', null, n.label), n.value ? h('div', { class: 'v' }, n.value()) : null);
+    t.addEventListener('click', e => { e.stopPropagation(); choose(n); });
+    return t;
+  }
+  function paramView(n) {
+    const p = n.param, box = h('div', { class: 'param' });
+    const back = () => { M.param = null; UI.refresh(); };
+    const big = h('div', { class: 'big' }, fmtParam(p));
+    box.append(h('div', { class: 'row' }, h('b', null, n.label)), big);
+    if (p.type === 'num') {
+      const steps = p.steps || [p.step, p.step * 10];
+      const set = v => { v = Math.max(p.min, Math.min(p.max, +(+v).toFixed(4))); p.set(v); big.textContent = fmtParam(p); };
+      for (const s of steps) box.append(h('div', { class: 'row' }, h('button', { onclick: () => set(+p.get() - s) }, '− ' + s), h('button', { onclick: () => set(+p.get() + s) }, '+ ' + s)));
+      box.append(h('button', { onclick: async () => { const v = await SB.dialog.askText(n.label, String(p.get()), { type: 'text' }); if (v != null && isFinite(+v)) set(+v); } }, _t('직접 입력')));
+    } else if (p.type === 'bool') {
+      box.append(h('div', { class: 'row' }, h('button', { class: p.get() ? 'on' : '', onclick: () => { p.set(true); UI.refresh(); } }, _t('켬')), h('button', { class: !p.get() ? 'on' : '', onclick: () => { p.set(false); UI.refresh(); } }, _t('끔'))));
+    } else if (p.type === 'choice') {
+      const g = h('div', { class: 'grid', style: 'grid-auto-rows:minmax(44px,auto)' });
+      for (const [v, label] of p.choices()) g.append(h('div', { class: 'tile' + (p.get() === v ? ' cur' : ''), onclick: () => { p.set(v); UI.refresh(); } }, label));
+      box.append(g);
+    } else {
+      box.append(h('button', { onclick: async () => { const v = await SB.dialog.askText(n.label, p.get() || ''); if (v != null) { p.set(v.trim()); UI.refresh(); } } }, _t('바꾸기')));
+      if (p.color) { const c = h('input', { type: 'color', value: /^#[0-9a-f]{6}$/i.test(p.get()) ? p.get() : '#000000' }); c.addEventListener('input', () => { p.set(c.value); big.textContent = c.value; }); box.append(c); }
+    }
+    box.append(h('button', { onclick: back }, _t('◀ 돌아가기')));
+    return box;
+  }
+  UI.refresh = function () {
+    const el = container(); if (!el) return;
+    if (el.id === 'menuPop' && el.classList.contains('hidden')) { UI.quiver(); UI.status(); return; }
+    const n = current(), items = itemsOf(n), pg = pages(items);
+    M.page = Math.max(0, Math.min(M.page, pg.length - 1));
+    const menu = h('div', { class: 'menu' });
+    menu.append(h('div', { class: 'crumb' },
+      M.stack.length > 1 || M.param ? h('button', { onclick: () => { if (M.param) M.param = null; else { M.stack.pop(); M.page = 0; } M.zoom = null; UI.refresh(); } }, '◀') : null,
+      h('b', null, M.stack.map(x => x.label).join(' › ')),
+      el.id === 'menuPop' ? h('button', { onclick: () => UI.toggleMenu(false) }, '✕') : null));
+    if (M.param) { menu.append(paramView(M.param)); el.replaceChildren(menu); UI.quiver(); UI.status(); return; }
+    const area = h('div', { class: 'area' });
+    const up = h('div', { class: 'scroll' + (M.page > 0 ? ' live' : ''), onclick: () => { if (M.page > 0) { M.page--; UI.refresh(); } } }, M.page > 0 ? '▲' : '');
+    const down = h('div', { class: 'scroll' + (M.page < pg.length - 1 ? ' live' : ''), onclick: () => { if (M.page < pg.length - 1) { M.page++; UI.refresh(); } } }, M.page < pg.length - 1 ? `▼ ${M.page + 1}/${pg.length}` : (pg.length > 1 ? `${M.page + 1}/${pg.length}` : ''));
+    const grid = h('div', { class: 'grid' });
+    for (const it of pg[M.page]) grid.append(tile(it, it.cur && it.cur()));
+    area.append(up, grid, down);
+    if (M.zoom) {
+      const z = M.zoom, zt = h('div', { class: 'tile' }, h('div', { class: 'ic' }, z.icon || '•'), h('div', null, z.label), h('div', { class: 'd' }, z.desc || ''), h('div', { class: 'd' }, _t('한 번 더 누르면 실행')));
+      zt.addEventListener('click', e => { e.stopPropagation(); M.zoom = null; run(z); });
+      area.append(h('div', { class: 'zoom', onclick: () => { M.zoom = null; UI.refresh(); } }, zt));
+    }
+    menu.append(area);
+    el.replaceChildren(menu);
+    UI.quiver(); UI.status();
+  };
+  UI.reset = () => { M.stack = []; M.page = 0; M.zoom = null; M.param = null; registry.clear(); };
+
+  /* ---------------- quiver: quick function history ---------------- */
+  const AREAS = [['draw', _t('그림')], ['tools', _t('그림 도구')], ['segment', _t('캔버스/세그먼트')], ['viewport', _t('뷰포트')], ['exchange', _t('교환')], ['calc', _t('계산')]];
+  let qOpen = false;
+  UI.used = function (area, id) { st().quiverLast[area] = id; st().quiverCur = id; App.save(); };
+  function fnLabel(id) { if (!id) return null; current(); const n = registry.get(id) || findDeep(id); return n ? (n.icon ? n.icon + ' ' : '') + n.label : null; }
+  function findDeep(id) { // dynamic menus: look once through the whole tree
+    const walk = n => { if (n.id === id) return n; for (const c of (typeof n.items === 'function' ? safe(n.items) : n.items || [])) { const r = walk(c); if (r) return r; } return null; };
+    const r = walk(tree()); if (r) registry.set(id, r); return r;
+  }
+  const safe = f => { try { return f() || []; } catch (e) { return []; } };
+  function runId(id) { const n = registry.get(id) || findDeep(id); if (!n) return; if (n.kind === 'sub' || n.kind === 'param') { UI.openAt(n); return; } run(n); }
+  UI.openAt = function (n) { if (container().id === 'menuPop') UI.toggleMenu(true); M.stack = [current()]; M.param = n.kind === 'param' ? n : null; if (n.kind === 'sub') M.stack.push(n); UI.refresh(); };
+  UI.quiver = function () {
+    const q = document.getElementById('quiver'); if (!q) return;
+    const cur = st().quiverCur || S.tool;
+    const curLabel = S.pick ? '📍 ' + S.pick.label + ` (${S.pick.pts.length}/${S.pick.n})` : fnLabel(cur) || cur;
+    const exp = () => h('button', { class: qOpen ? 'on' : '', onclick: () => { qOpen = !qOpen; UI.quiver(); } }, qOpen ? '▾' : '▴');
+    q.replaceChildren(exp(), h('button', { class: 'cur', onclick: () => { if (S.pick) { S.pick = null; App.render(); UI.quiver(); } else runId(cur); } }, S.pick ? curLabel + '  ✕' : curLabel), exp());
+    let panel = document.getElementById('quiverPanel');
+    if (!qOpen) { if (panel) panel.remove(); return; }
+    if (!panel) { panel = h('div', { id: 'quiverPanel' }); document.getElementById('main').append(panel); }
+    panel.replaceChildren(...AREAS.map(([a, label]) => {
+      const id = st().quiverLast[a];
+      return h('button', { onclick: () => { qOpen = false; if (id) runId(id); UI.quiver(); } }, h('span', { class: 'lbl' }, label), fnLabel(id) || '—');
+    }), h('button', { onclick: () => App.undo() }, '↶ ' + _t('실행 취소')), h('button', { onclick: () => App.redo() }, '↷ ' + _t('다시 실행')));
+  };
+
+  /* ---------------- top bar ---------------- */
+  UI.status = function () {
+    const t = document.getElementById('title'); if (!t || !S.info) return;
+    const c = App.canvasInfo(), i = S.info.instance;
+    const ex = S.explorer ? ` · ⏱ ${S.explorer.world === 'virtual' ? _t('가상') : ''} ${S.explorer.n}/${App.world(S.explorer.world).length}` : '';
+    t.replaceChildren(h('b', null, c ? c.name : '—'), ` · ${i.name}${i.id !== i.name ? ' (' + i.id + ')' : ''} · ${App.variant()} · rev ${S.rev}${S.stale ? ' · ' + _t('플립 필요') : ''}${S.vp ? ' · 🔍' : ''}${ex}`);
+    const n = App.dirtyCount(), d = document.getElementById('dirty');
+    d.textContent = n; d.classList.toggle('hidden', !n);
+  };
+  UI.bind = function () {
+    const flip = document.getElementById('bFlip');
+    let lp = null, long = false;
+    flip.addEventListener('pointerdown', () => { long = false; lp = setTimeout(() => { long = true; flip.classList.add('on'); App.commitAndExit(); }, 700); });
+    const end = () => { clearTimeout(lp); flip.classList.remove('on'); };
+    flip.addEventListener('pointerup', () => { end(); if (!long) App.flip(); });
+    flip.addEventListener('pointerleave', end);
+    document.getElementById('bCommit').addEventListener('click', () => App.commit());
+    document.getElementById('bClear').addEventListener('click', () => App.clear());
+    document.getElementById('bMenu').addEventListener('click', () => UI.toggleMenu());
+    root.addEventListener('keydown', e => {
+      if (e.target.closest && e.target.closest('input,textarea,#witmed')) return;
+      if ((e.ctrlKey || e.metaKey) && e.key === 'z') { e.preventDefault(); e.shiftKey ? App.redo() : App.undo(); }
+      else if ((e.ctrlKey || e.metaKey) && e.key === 's') { e.preventDefault(); App.commit(); }
+      else if (e.key === 'Escape') { S.pick = null; UI.toggleMenu(false); App.render(); }
+    });
+  };
+})(typeof self !== 'undefined' ? self : this);

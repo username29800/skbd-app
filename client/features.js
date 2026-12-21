@@ -1,0 +1,780 @@
+/* sboard pad: the features behind the menu — canvases, segments, segment dynamics, virtual segments, snippets, the history
+ * explorer, viewport / auto viewport, information exchange (export / import, .skbd / .sbml), calculator and graphs, advas
+ * radius panels, segObj (incl. plc and virtual segObj), themes, instances, root administration and skbd-session. */
+(function (root) {
+  'use strict';
+  const SB = root.SB, S = SB.S, App = SB.App, Tools = SB.Tools, R = SB.Render, C = root.SBCodec, H = root.SBHistory, RA = root.SBRaster;
+  const { h, toast, esc } = SB.util, D = SB.dialog, Net = SB.Net;
+  const F = SB.Features = {};
+  const st = () => S.settings;
+  const need = (cap, what) => { if (!App.can(cap)) throw new Error(_t('이 인스턴스에는 {0} 권한이 없습니다 ({1})', cap, what || '')); };
+  const pick = (label, n) => new Promise(res => Tools.pick(label, n, pts => res(pts)));
+  function selected(min, kind) {
+    const world = S.selWorld, stt = App.state(world);
+    const ids = S.sel.filter(id => stt && stt.segs[id] && (kind !== 'raster' || stt.segs[id].k !== 'o'));
+    if (ids.length < (min || 1)) throw new Error(min > 1 ? _t('세그먼트를 {0}개 이상 선택하세요 (select / select add)', min) : _t('먼저 세그먼트를 선택하세요 (select)'));
+    return { world, ids, state: stt };
+  }
+  const rasterOfSeg = (stt, id) => { const s = R.sources.get(stt.segs[id].src); if (!s) throw new Error(_t('세그먼트 내용을 아직 받아오는 중입니다. 잠시 뒤 다시 시도하세요')); return s; };
+  function download(name, data, type) {
+    const blob = data instanceof Blob ? data : new Blob([data], { type: type || 'application/octet-stream' });
+    const a = h('a', { href: URL.createObjectURL(blob), download: name }); document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  }
+  F.download = download;
+  function fileInput(accept) {
+    return new Promise(res => { const i = h('input', { type: 'file', accept: accept || '' }); i.onchange = () => res(i.files[0] || null); i.click(); });
+  }
+  const safeName = s => String(s || 'sboard').replace(/[\\/:*?"<>|]+/g, '_').slice(0, 80);
+
+  /* ---------------- canvases ---------------- */
+  F.createCanvas = async function (kind) {
+    need('sys/canvas', 'create canvas');
+    const name = h('input', { placeholder: _t('비우면 랜덤 이름 (지명 + 시간대 + 숫자)'), style: 'width:100%' });
+    const w = h('input', { type: 'number', value: 1280, style: 'width:90px' }), hh = h('input', { type: 'number', value: 800, style: 'width:90px' });
+    const so = h('input', { type: 'checkbox' }), lim = h('input', { type: 'number', value: 0, style: 'width:110px', title: 'bytes, 0 = no limit' });
+    const rnd = h('button', { onclick: () => { name.value = root.SBNames.canvasName(); } }, _t('랜덤 이름'));
+    const body = h('div', { style: 'display:flex;flex-direction:column;gap:8px' }, h('div', { class: 'row' }, name, rnd), SB.dialog.keyboard6(name),
+      h('div', { class: 'row' }, _t('크기'), w, '×', hh), h('label', { class: 'row' }, so, _t('segObj 지원'), _t('용량 제한(바이트, 0=없음)'), lim));
+    const ok = await D.openDialog(kind === 'advas' ? _t('advas 캔버스 만들기') : 'create canvas', body, [['취소', false], ['만들기', true, true]]);
+    if (!ok) return;
+    const c = await Net.post('/canvases', { name: name.value.trim() || root.SBNames.canvasName(), w: +w.value, h: +hh.value, kind, segObj: so.checked ? { limit: +lim.value || 0 } : null });
+    await App.refreshCanvases(); await App.openCanvas(c.id); toast(_t('캔버스를 만들었습니다: {0}', c.name));
+  };
+  F.renameCanvas = async function () {
+    need('sys/canvas', 'rename canvas');
+    const c = App.canvasInfo(), v = await D.askText('rename canvas', c.name);
+    if (!v) return;
+    await Net.post(`/canvases/${S.cid}/rename`, { name: v.trim() }); await App.refreshCanvases(); App.render();
+  };
+  F.csize = () => { if (!S.csize || S.csize.cid !== S.cid) { const s = App.state(); S.csize = { cid: S.cid, w: s.w, h: s.h }; } return S.csize; };
+  F.resizeCanvas = function () {
+    need('sys/canvas', 'resize canvas');
+    const z = F.csize(), tmp = App.newId(); // a temporary 1x1 segment id stands for the canvas resize entry
+    App.op('main', tmp, 'CSZ', [z.w, z.h]);
+    if (S.vdoc) { S.vdoc.base.w = z.w; S.vdoc.base.h = z.h; }
+    toast(_t('캔버스 크기: {0}×{1} (커밋하면 적용)', z.w, z.h));
+  };
+  F.migrate = async function (kind) {
+    need('sys/canvas', 'continue in a new canvas');
+    if (S.actions.length && !await App.commit(true)) return;
+    const c = await Net.post(`/canvases/${S.cid}/migrate`, { kind: kind || undefined, name: kind === 'advas' ? App.canvasInfo().name + ' (advas)' : undefined });
+    await App.refreshCanvases(); await App.openCanvas(c.id); toast(_t('새 캔버스에서 계속합니다: {0}', c.name));
+  };
+  F.canvasToSnippet = async function () {
+    const stt = App.state(); await R.ensure(stt.order.map(id => stt.segs[id].src));
+    const c = R.compose(stt), name = await D.askText('canvas to snippet', App.canvasInfo().name);
+    if (!name) return;
+    await saveSnippet(name.trim(), R.rasterOf(c));
+  };
+  F.removeCanvas = async function () {
+    need('sys/destructive', 'remove canvas');
+    const c = App.canvasInfo();
+    if (!await D.confirm('remove canvas', _t('"{0}" 캔버스를 삭제할까요? 되돌릴 수 없습니다.', c.name))) return;
+    await Net.del(`/canvases/${S.cid}`); delete S.vdocs[S.cid]; S.actions = [];
+    const r = await App.refreshCanvases(); await App.openCanvas(r.canvases[0].id);
+  };
+
+  F.sourceGC = async function () { need('sys/segment', 'source GC'); const r = await Net.post(`/canvases/${S.cid}/gc`, {}); toast(_t('세그먼트 원본 {0}개를 정리했습니다', r.removed)); };
+
+  /* ---------------- history explorer ---------------- */
+  F.explorer = function (world) {
+    world = world || 'main';
+    const doc = App.world(world); if (!doc) return;
+    S.explorer = { world, n: doc.cursor };
+    SB.UI.toggleMenu(false);
+    drawExplorer();
+  };
+  function drawExplorer() {
+    let bar = document.getElementById('exBar');
+    if (!S.explorer) { if (bar) bar.remove(); App.render(); SB.UI.status(); return; }
+    const ex = S.explorer, doc = App.world(ex.world), N = doc.length;
+    if (!bar) { bar = h('div', { id: 'exBar', style: 'position:absolute;left:8px;right:8px;top:8px;z-index:9;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:6px;display:flex;flex-direction:column;gap:6px' }); document.getElementById('stage').append(bar); }
+    const go = n => { ex.n = Math.max(0, Math.min(N, n)); drawExplorer(); };
+    const e = ex.n > 0 ? doc.entry(ex.n - 1) : null;
+    const back = doc.backup.length;
+    bar.replaceChildren(
+      h('div', { class: 'row', style: 'display:flex;gap:6px;flex-wrap:wrap;align-items:center' },
+        h('b', null, ex.world === 'virtual' ? _t('가상 히스토리') : _t('히스토리')),
+        h('select', { onchange: ev => { S.explorer = { world: ev.target.value, n: App.world(ev.target.value).cursor }; drawExplorer(); } },
+          h('option', { value: 'main', selected: ex.world === 'main' }, _t('일반 버퍼')), h('option', { value: 'virtual', selected: ex.world === 'virtual' }, _t('로컬(가상) 버퍼'))),
+        h('button', { onclick: () => go(0) }, '⏮'), h('button', { onclick: () => go(ex.n - 1) }, '◀'), h('span', null, `${ex.n} / ${N}`), h('button', { onclick: () => go(ex.n + 1) }, '▶'), h('button', { onclick: () => go(N) }, '⏭'),
+        h('button', { class: 'primary', onclick: () => { const w = ex.world, n = ex.n; S.explorer = null; restoreTo(w, n); drawExplorer(); } }, _t('여기로 되돌리기')),
+        h('button', { onclick: () => { S.explorer = null; drawExplorer(); } }, _t('닫기'))),
+      h('div', { style: 'font:12px ui-monospace,monospace;color:var(--muted);overflow:hidden;white-space:nowrap;text-overflow:ellipsis' },
+        e ? `${ex.n - 1 < back ? '[backup] ' : ''}${H.formatLine(e).replace(/(src:\w{6})\w+/, '$1…')}` : _t('(베이스 스냅샷, 압축 {0}회)', doc.compressCount)));
+    App.render(); SB.UI.status();
+  }
+  /** the explorer's apply: the cursor moves there (undo / redo, no branching) */
+  function restoreTo(world, n) {
+    const doc = App.world(world);
+    while (doc.cursor > n) App.undo(world);
+    while (doc.cursor < n) App.redo(world);
+  }
+
+  /* ---------------- segments ---------------- */
+  F.segCreate = async function () {
+    const [a, b] = await pick(_t('좌측 상단, 우측 하단을 찍으세요'), 2);
+    const x = Math.min(a[0], b[0]), y = Math.min(a[1], b[1]), w = Math.max(1, Math.abs(b[0] - a[0])), hh = Math.max(1, Math.abs(b[1] - a[1]));
+    const world = App.inkWorld(), id = App.newId();
+    App.op(world, id, 'NEW', [x, y, w, hh, RA.blank(w, hh)]);
+    App.select(id, false);
+  };
+  F.segRemove = function () {
+    const { world, ids } = selected(1);
+    for (const id of ids) { for (const t in S.premerge[world]) S.premerge[world][t] = S.premerge[world][t].filter(x => x !== id); delete S.premerge[world][id]; App.op(world, id, 'DEL', []); }
+    S.sel = []; S.selVisible = false; App.changed();
+  };
+  F.segResize = async function () {
+    const { world, ids } = selected(1), id = ids[0];
+    const [p] = await pick(_t('새 우측 하단을 찍으세요'), 1);
+    App.prepare(world, id, ids);
+    const g = App.state(world).segs[id];
+    App.op(world, id, 'RSZ', [Math.max(1, Math.round(p[0] - g.x)), Math.max(1, Math.round(p[1] - g.y))]);
+  };
+  F.segMove = async function () {
+    const { world, ids } = selected(1);
+    const [p] = await pick(_t('새 좌측 상단을 찍으세요'), 1);
+    const g0 = App.state(world).segs[ids[0]], dx = p[0] - g0.x, dy = p[1] - g0.y;
+    for (const id of ids) { App.prepare(world, id, ids); const g = App.state(world).segs[id]; App.op(world, id, 'POS', [Math.round(g.x + dx), Math.round(g.y + dy)]); }
+  };
+  F.segDup = async function () {
+    const { world, ids } = selected(1);
+    const [p] = await pick(_t('복제할 위치(좌측 상단)를 찍으세요'), 1);
+    App.prepare(world, ids[0], ids);
+    const nid = App.newId(); App.op(world, nid, 'DUP', [ids[0], Math.round(p[0]), Math.round(p[1])]); App.select(nid, false);
+  };
+  F.segMerge = function () { const { world, ids } = selected(2, 'raster'); App.prepare(world, ids[0], ids); App.op(world, ids[0], 'MRG', ids.slice(1)); S.sel = [ids[0]]; App.changed(); };
+  F.segSubtract = function () { const { world, ids } = selected(2, 'raster'); App.prepare(world, ids[0], ids); App.op(world, ids[0], 'SUB', ids.slice(1)); S.sel = [ids[0]]; App.changed(); };
+  F.segOrder = function (where) { const { world, ids } = selected(1); for (const id of where === 'top' ? ids : ids.slice().reverse()) App.op(world, id, 'ORD', [where]); };
+  F.capture = function () {
+    const { world, ids } = selected(2, 'raster');
+    const nid = App.newId(); App.op(world, nid, 'CAP', [ids[0]].concat(ids.slice(1))); App.select(nid, false);
+  };
+  /** extract: a filled segment on the area, captured from what it meets, then subtracted from those segments */
+  F.extract = async function () {
+    const [a, b] = await pick(_t('extract: 좌측 상단, 우측 하단을 찍으세요'), 2);
+    const x = Math.min(a[0], b[0]), y = Math.min(a[1], b[1]), w = Math.max(1, Math.abs(b[0] - a[0])), hh = Math.max(1, Math.abs(b[1] - a[1]));
+    const world = App.inkWorld();
+    App.flushPremerge(world);
+    const stt = App.state(world), targets = stt.order.filter(id => { const g = stt.segs[id]; return g.k !== 'o' && g.x < x + w && g.x + g.w > x && g.y < y + hh && g.y + g.h > y; });
+    if (!targets.length) { toast(_t('그 영역에 세그먼트가 없습니다')); return; }
+    const m = App.newId(); App.op(world, m, 'NEW', [x, y, w, hh, RA.filled(w, hh, [0, 0, 0, 255])]);
+    const out = App.newId(); App.op(world, out, 'CAP', [m].concat(targets));
+    targets.forEach((t, i) => { let cut = m; if (i < targets.length - 1) { cut = App.newId(); App.op(world, cut, 'DUP', [m, x, y]); } App.op(world, t, 'SUB', [cut]); });
+    App.select(out, false);
+  };
+  /* segment dynamics */
+  F.defaultDetach = function () {
+    const stt = App.state(); if (!stt.segs.default) { toast(_t('기본 세그먼트가 아직 없습니다')); return; }
+    App.prepare('main', 'default');
+    const g = App.state().segs.default, nid = App.newId();
+    App.op('main', nid, 'DUP', ['default', g.x, g.y]); App.op('main', 'default', 'DEL', []);
+    toast(_t('기본 세그먼트를 일반 세그먼트({0})로 바꿨습니다. 새 기본 세그먼트는 다음 커밋에서 만들어집니다', nid));
+  };
+  F.defaultClear = function () { if (!App.state().segs.default) { toast(_t('기본 세그먼트가 아직 없습니다')); return; } delete S.premerge.main.default; App.op('main', 'default', 'DEL', []); };
+  F.mergeIntoDefault = function (small) {
+    App.flushPremerge('main');
+    const stt = App.state(), lim = st().dyn.small;
+    const ids = stt.order.filter(id => id !== 'default' && stt.segs[id].k !== 'o' && (!small || (stt.segs[id].w <= lim && stt.segs[id].h <= lim)));
+    if (!ids.length) { toast(_t('합칠 세그먼트가 없습니다')); return; }
+    if (!stt.segs.default) { const g = stt.segs[ids[0]]; App.op('main', 'default', 'NEW', [g.x, g.y, 1, 1, RA.blank(1, 1)]); }
+    App.op('main', 'default', 'MRG', ids);
+  };
+  /* virtual segments */
+  F.virtualToCommon = function () {
+    const { world, ids, state: stt } = selected(1);
+    if (world !== 'virtual') throw new Error(_t('가상 세그먼트를 선택하세요'));
+    for (const id of ids) {
+      const g = stt.segs[id], s = R.sources.get(g.src);
+      if (!s) throw new Error(_t('세그먼트 내용을 아직 받아오는 중입니다'));
+      if (s.t === 'o' && s.role === 'vobj') { toast(_t('가상 segObj는 일반 세그먼트로 바꿀 수 없습니다')); continue; }
+      const nid = App.newId(); App.op('main', nid, 'NEW', [g.x, g.y, g.w, g.h, s]); App.op('virtual', id, 'DEL', []);
+    }
+    S.sel = []; S.selWorld = 'main'; App.changed();
+  };
+
+  /* ---------------- snippets ---------------- */
+  async function saveSnippet(name, raster, comment) {
+    await Net.post('/snippets', { name, src: C.encodeSource(raster), comment: comment || '' });
+    toast(_t('스니펫을 저장했습니다: {0}', name));
+  }
+  F.segToSnippet = async function () {
+    const { world, ids, state: stt } = selected(1, 'raster');
+    App.prepare(world, ids[0], ids);
+    await R.ensure([stt.segs[ids[0]].src]);
+    const name = await D.askText('save segment as snippet', ids[0]); if (!name) return;
+    const comment = S.info.session ? await D.askText(_t('코멘트 (선택)'), '') : '';
+    await saveSnippet(name.trim(), rasterOfSeg(App.state(world), ids[0]), comment || '');
+  };
+  async function chooseSnippet(title) {
+    const r = await Net.get('/snippets');
+    const items = [];
+    for (const s of r.stores) for (const it of s.items) items.push({ label: `${it.name}  (${it.w}×${it.h})`, desc: `${s.store === '_public' ? _t('공용') : s.store}${it.comment ? ' · ' + it.comment : ''}`, value: { store: s.store, name: it.name } });
+    if (!items.length) { toast(_t('스니펫이 없습니다')); return null; }
+    return D.choose(title, items);
+  }
+  F.snippetLoad = async function () {
+    const c = await chooseSnippet('load snippet as segment'); if (!c) return;
+    const sn = await Net.get(`/snippets/${encodeURIComponent(c.store)}/${encodeURIComponent(c.name)}`);
+    const [p] = await pick(_t('놓을 위치(좌측 상단)를 찍으세요'), 1);
+    const src = C.decodeSource(sn.src), world = App.inkWorld(), id = App.newId();
+    App.op(world, id, 'NEW', [Math.round(p[0]), Math.round(p[1]), src.w, src.h, src]); App.select(id, false);
+  };
+  F.snippetMenu = function () {
+    const M = SB.UI;
+    void M;
+    return [
+      { id: 'snLoad', label: 'load snippet', icon: '📥', kind: 'change', desc: _t('스니펫을 골라 위치를 찍습니다'), run: F.snippetLoad },
+      { id: 'snSeg', label: 'segment to snippet', icon: '✂', kind: 'change', desc: _t('선택한 세그먼트를 스니펫으로'), run: F.segToSnippet },
+      { id: 'snDel', label: _t('스니펫 삭제'), icon: '🗑', kind: 'change', desc: _t('내 저장소의 스니펫을 지웁니다'), run: async () => { const c = await chooseSnippet(_t('삭제할 스니펫')); if (c) { await Net.del(`/snippets/${encodeURIComponent(c.store)}/${encodeURIComponent(c.name)}`); toast(_t('지웠습니다')); } } },
+      { id: 'snPub', label: _t('공용으로 공개'), icon: '📢', kind: 'change', desc: _t('스니펫을 공용 스니펫 저장소에 공개합니다'), when: () => S.info.session, run: async () => { const c = await chooseSnippet(_t('공개할 스니펫')); if (!c) return; const cm = await D.askText(_t('코멘트'), ''); await Net.post(`/snippets/${encodeURIComponent(c.store)}/${encodeURIComponent(c.name)}/publish`, { comment: cm || '' }); toast(_t('공개했습니다')); } },
+    ].filter(x => !x.when || x.when());
+  };
+
+  /* ---------------- viewport (unversioned) ---------------- */
+  F.vpSize = () => { if (!S.vpSize) { const s = App.state(); S.vpSize = { w: Math.round(s.w / 2), h: Math.round(s.h / 2) }; } return S.vpSize; };
+  F.vpDraft = () => { const z = F.vpSize(), at = S.vp || { x: 0, y: 0 }; S.vpDraft = { x: at.x, y: at.y, w: z.w, h: z.h }; App.render(); clearTimeout(F._vt); F._vt = setTimeout(() => { S.vpDraft = null; App.render(); }, 1500); };
+  F.vpEnable = async function (reposition) {
+    if (reposition) S.vp = null; // set viewport position: off for a moment, then made again at the new marker
+    App.render();
+    const [p] = await pick(_t('뷰포트 좌측 상단 마커를 찍으세요'), 1);
+    const z = F.vpSize(); S.vp = { x: Math.round(p[0]), y: Math.round(p[1]), w: z.w, h: z.h }; App.render(); SB.UI.status();
+  };
+  F.vpResize = function () { if (!S.vp) return F.vpEnable(); const z = F.vpSize(); S.vp = Object.assign({}, S.vp, { w: z.w, h: z.h }); App.render(); };
+  F.vpDisable = function () { S.vp = null; App.render(); SB.UI.status(); };
+  /** auto viewport: scales of 1/K (K a power of two), an anchor corner */
+  F.autovp = function (what, dx, dy) {
+    const a = st().autovp, cs = App.state(), anchor = a.anchor || 'tl';
+    const place = (w, hh, keep) => {
+      let x, y;
+      if (keep && S.vp) { x = anchor[1] === 'r' ? S.vp.x + S.vp.w - w : S.vp.x; y = anchor[0] === 'b' ? S.vp.y + S.vp.h - hh : S.vp.y; }
+      else { x = anchor[1] === 'r' ? cs.w - w : 0; y = anchor[0] === 'b' ? cs.h - hh : 0; }
+      S.vp = { x: Math.round(x), y: Math.round(y), w: Math.max(4, Math.round(w)), h: Math.max(4, Math.round(hh)) };
+    };
+    if (what === 'create' || !S.vp) place(cs.w / a.kx, cs.h / a.ky, false);
+    if (what === 'scroll') {
+      const k = a.ks || 2;
+      S.vp.x = Math.round(Math.max(0, Math.min(cs.w - S.vp.w, S.vp.x + dx * S.vp.w / k)));
+      S.vp.y = Math.round(Math.max(0, Math.min(cs.h - S.vp.h, S.vp.y + dy * S.vp.h / k)));
+    }
+    if (what === 'resize') place(cs.w / a.kx, cs.h / a.ky, true);
+    if (what === 'modify') place(S.vp.w / a.kx, S.vp.h / a.ky, true);
+    S.vpSize = { w: S.vp.w, h: S.vp.h };
+    App.render(); SB.UI.status();
+  };
+
+  /* ---------------- information exchange ---------------- */
+  const Exchange = SB.Exchange = {};
+  const xesc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  /** .skbd (JSON) and .sbml (XML) carry the same document */
+  Exchange.encode = function (doc, fmt) {
+    if (fmt === 'skbd') return JSON.stringify(doc);
+    const { format, version, kind, app, exportedAt, ...rest } = doc;
+    void format; void version;
+    const parts = Object.entries(rest).map(([k, v]) => {
+      if (k === 'sources') return `<sources>${Object.entries(v || {}).map(([id, t]) => `<source id="${xesc(id)}">${xesc(t)}</source>`).join('')}</sources>`;
+      if (k === 'client') return `<client instance="${xesc(v.instance)}">${Object.entries(v.items).map(([key, val]) => `<item key="${xesc(key)}" type="json">${xesc(JSON.stringify(val))}</item>`).join('')}</client>`;
+      return `<${k} type="json">${xesc(JSON.stringify(v))}</${k}>`;
+    });
+    return `<?xml version="1.0" encoding="UTF-8"?>\n<sbml format="sbml" version="1" kind="${xesc(kind)}" app="${xesc(app || 'sboard')}" exportedAt="${xesc(exportedAt || '')}">${parts.join('\n')}</sbml>\n`;
+  };
+  Exchange.decode = function (text) {
+    text = String(text).replace(/^\uFEFF/, '');
+    if (/^\s*\{/.test(text)) { const d = JSON.parse(text); if (d.format !== 'skbd') throw new Error('not a .skbd file'); return d; }
+    const x = new DOMParser().parseFromString(text, 'application/xml'), r = x.documentElement;
+    if (!r || r.nodeName !== 'sbml') throw new Error('not an .sbml file');
+    const d = { format: 'skbd', version: +r.getAttribute('version') || 1, kind: r.getAttribute('kind'), app: r.getAttribute('app'), exportedAt: r.getAttribute('exportedAt') };
+    for (const el of Array.from(r.children)) {
+      if (el.nodeName === 'sources') { d.sources = {}; for (const s of Array.from(el.children)) d.sources[s.getAttribute('id')] = s.textContent; }
+      else if (el.nodeName === 'client') { d.client = { instance: el.getAttribute('instance'), items: {} }; for (const it of Array.from(el.children)) d.client.items[it.getAttribute('key')] = JSON.parse(it.textContent); }
+      else d[el.nodeName] = JSON.parse(el.textContent);
+    }
+    return d;
+  };
+  const header = kind => ({ format: 'skbd', version: 1, kind, app: 'sboard', exportedAt: new Date().toISOString() });
+  /** every source a set of ids needs, as text (fetched when not here) */
+  async function sourceTexts(ids) {
+    ids = Array.from(new Set(ids));
+    await R.ensure(ids.filter(id => { try { return !R.sources.get(id); } catch (e) { return true; } }));
+    const out = {};
+    for (const id of ids) { const t = R.sources.textOf(id); if (t) out[id] = t; }
+    return out;
+  }
+  Exchange.canvasDoc = async function () {
+    App.flushPremerge('main');
+    const live = Array.from(S.doc.liveSources()).concat(S.vdoc ? Array.from(S.vdoc.liveSources()) : []); // segment source GC: only what is reachable
+    const stt = S.doc.state(), vst = S.vdoc ? S.vdoc.state() : { segs: {}, order: [] };
+    const by = (s, f) => Object.fromEntries(s.order.filter(f).map(id => [id, s.segs[id].src]));
+    return Object.assign(header('canvas'), {
+      canvas: Object.assign(S.doc.toJSON(), { w: stt.w, h: stt.h }),
+      sources: await sourceTexts(live),
+      segmentSources: { common: by(stt, id => id !== 'default'), default: by(stt, id => id === 'default'), virtual: by(vst, () => true) },
+      virtual: S.vdoc ? S.vdoc.toJSON() : null,
+    });
+  };
+  async function exportImage(fmt, name) {
+    const stt = App.state(), vst = S.vdoc ? S.vdoc.state() : null;
+    await R.ensure(stt.order.map(id => stt.segs[id].src));
+    const bg = getComputedStyle(document.documentElement).getPropertyValue('--paper').trim() || '#fff';
+    const c = R.compose(stt, vst, fmt === 'png' ? null : bg);
+    if (fmt === 'pdf') return download(name + '.pdf', Exchange.pdf(c, bg), 'application/pdf');
+    const blob = await new Promise(res => c.toBlob(res, 'image/' + fmt, 0.92));
+    if (!blob || (fmt === 'webp' && blob.type !== 'image/webp')) throw new Error(_t('이 브라우저는 {0} 형식으로 저장하지 못합니다', fmt));
+    download(name + '.' + (fmt === 'jpeg' ? 'jpg' : fmt), blob);
+  }
+  /** a one-page PDF with the picture as JPEG (DCTDecode) */
+  Exchange.pdf = function (canvas, bg) {
+    const tmp = document.createElement('canvas'); tmp.width = canvas.width; tmp.height = canvas.height;
+    const g = tmp.getContext('2d'); g.fillStyle = bg || '#fff'; g.fillRect(0, 0, tmp.width, tmp.height); g.drawImage(canvas, 0, 0);
+    const jpg = C.b64decode(tmp.toDataURL('image/jpeg', 0.92).split(',')[1]);
+    const W = tmp.width * 0.75, Hh = tmp.height * 0.75, enc = new TextEncoder();
+    const objs = [], parts = [];
+    let off = 0; const push = b => { parts.push(b); off += b.length; };
+    push(enc.encode('%PDF-1.4\n%\xE2\xE3\xCF\xD3\n'));
+    const obj = (n, body, stream) => { objs[n] = off; push(enc.encode(`${n} 0 obj\n${body}\n`)); if (stream) { push(enc.encode('stream\n')); push(stream); push(enc.encode('\nendstream\n')); } push(enc.encode('endobj\n')); };
+    const content = enc.encode(`q ${W.toFixed(2)} 0 0 ${Hh.toFixed(2)} 0 0 cm /Im0 Do Q`);
+    obj(1, '<< /Type /Catalog /Pages 2 0 R >>');
+    obj(2, '<< /Type /Pages /Kids [3 0 R] /Count 1 >>');
+    obj(3, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${W.toFixed(2)} ${Hh.toFixed(2)}] /Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>`);
+    obj(4, `<< /Type /XObject /Subtype /Image /Width ${tmp.width} /Height ${tmp.height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpg.length} >>`, jpg);
+    obj(5, `<< /Length ${content.length} >>`, content);
+    const xref = off;
+    push(enc.encode(`xref\n0 6\n0000000000 65535 f \n${[1, 2, 3, 4, 5].map(n => String(objs[n]).padStart(10, '0') + ' 00000 n \n').join('')}trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`));
+    return new Blob(parts, { type: 'application/pdf' });
+  };
+  const FORMATS = [['skbd', '.skbd (JSON)'], ['sbml', '.sbml (XML)'], ['png', 'PNG'], ['jpeg', 'JPEG'], ['webp', 'WebP'], ['pdf', 'PDF']];
+  F.exportCanvas = async function () {
+    const fmt = await D.choose(_t('캔버스 내보내기 형식'), FORMATS.map(([v, label]) => ({ label, value: v }))); if (!fmt) return;
+    const name = safeName(App.canvasInfo().name);
+    if (fmt === 'skbd' || fmt === 'sbml') return download(`${name}.${fmt}`, Exchange.encode(await Exchange.canvasDoc(), fmt), fmt === 'skbd' ? 'application/json' : 'application/xml');
+    await exportImage(fmt, name);
+  };
+  async function exportRaster(kind, name, raster, meta) {
+    const fmt = await D.choose(_t('내보내기 형식'), FORMATS.map(([v, label]) => ({ label, value: v }))); if (!fmt) return;
+    if (fmt === 'skbd' || fmt === 'sbml') {
+      const d = Object.assign(header(kind), { [kind]: meta, raster: C.encodeSource(raster) });
+      return download(`${safeName(name)}.${fmt}`, Exchange.encode(d, fmt));
+    }
+    const c = document.createElement('canvas'); c.width = raster.w; c.height = raster.h;
+    c.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(raster.data), raster.w, raster.h), 0, 0);
+    if (fmt === 'pdf') return download(safeName(name) + '.pdf', Exchange.pdf(c, '#fff'));
+    const blob = await new Promise(res => c.toBlob(res, 'image/' + fmt, 0.92));
+    download(safeName(name) + '.' + (fmt === 'jpeg' ? 'jpg' : fmt), blob);
+  }
+  F.exportSegment = async function () {
+    const { world, ids, state: stt } = selected(1, 'raster'); void world;
+    await R.ensure([stt.segs[ids[0]].src]);
+    const g = stt.segs[ids[0]];
+    await exportRaster('segment', ids[0], rasterOfSeg(stt, ids[0]), { id: ids[0], canvas: S.cid, x: g.x, y: g.y, w: g.w, h: g.h });
+  };
+  F.exportSnippet = async function () {
+    const c = await chooseSnippet(_t('내보낼 스니펫')); if (!c) return;
+    const sn = await Net.get(`/snippets/${encodeURIComponent(c.store)}/${encodeURIComponent(c.name)}`);
+    await exportRaster('snippet', sn.name, C.decodeSource(sn.src), { name: sn.name, store: c.store, comment: sn.comment || '', by: sn.by });
+  };
+  /** import: own formats (canvas, snippet; a segment comes in as a snippet); anything else only as an attachment segment */
+  F.importFile = async function () {
+    const f = await fileInput('.skbd,.sbml,image/*,application/pdf'); if (!f) return;
+    const head = new Uint8Array(await f.slice(0, 64).arrayBuffer()), headText = new TextDecoder().decode(head);
+    if (/\.(skbd|sbml)$/i.test(f.name) || /^\s*(\{|<\?xml|<sbml)/.test(headText)) {
+      const d = Exchange.decode(await f.text());
+      if (d.kind === 'canvas') {
+        need('sys/canvas', 'import canvas');
+        const c = await Net.post('/canvases/import', { doc: { canvas: d.canvas, sources: d.sources } }, { gzip: true });
+        for (const id in d.sources || {}) R.sources.putText(id, d.sources[id]);
+        if (d.virtual) S.vdocs[c.id] = H.Canvas.fromJSON(d.virtual, R.sources);
+        await App.refreshCanvases(); await App.openCanvas(c.id); toast(_t('캔버스를 가져왔습니다: {0}', c.name)); return;
+      }
+      if (d.kind === 'snippet' || d.kind === 'segment') {
+        const name = (d.snippet && d.snippet.name) || (d.segment && d.segment.id) || f.name.replace(/\.\w+$/, '');
+        await Net.post('/snippets', { name, src: d.raster, comment: (d.snippet && d.snippet.comment) || (d.kind === 'segment' ? _t('세그먼트에서 가져옴') : '') });
+        toast(_t('스니펫으로 가져왔습니다: {0}', name)); return;
+      }
+      if (d.kind === 'client') { App.apply(d.client.items.data || d.client.items); await App.openCanvas(S.cid || S.canvases[0].id); toast(_t('클라이언트 데이터를 불러왔습니다')); return; }
+      throw new Error(_t('가져올 수 없는 종류: {0}', d.kind));
+    }
+    await F.placeObject(f, 'attachment');
+  };
+  /** a file as an object segment: segObj content or an attachment */
+  F.placeObject = async function (file, role, world) {
+    const data = new Uint8Array(await file.arrayBuffer()), mime = file.type || guessMime(file.name);
+    let w = 96, hh = 96;
+    if (role === 'attachment' && /^image\//.test(mime) && root.createImageBitmap) {
+      try { const b = await createImageBitmap(new Blob([data], { type: mime })); const k = Math.min(1, 480 / Math.max(b.width, b.height)); w = Math.max(8, Math.round(b.width * k)); hh = Math.max(8, Math.round(b.height * k)); } catch (e) { /* icon size */ }
+    }
+    const [p] = await pick(_t('놓을 위치(좌측 상단)를 찍으세요'), 1);
+    const id = App.newId();
+    App.op(world || App.inkWorld(), id, 'NEW', [Math.round(p[0]), Math.round(p[1]), w, hh, { t: 'o', mime, name: file.name, role, data }]);
+    return id;
+  };
+  function guessMime(name) {
+    const ext = (/\.(\w+)$/.exec(name || '') || [])[1] || '';
+    return ({ jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', bmp: 'image/bmp', gif: 'image/gif', webp: 'image/webp', mp3: 'audio/mpeg', wav: 'audio/wav', opus: 'audio/opus', ogg: 'audio/ogg', wma: 'audio/x-ms-wma', mid: 'audio/midi', midi: 'audio/midi', m4a: 'audio/mp4', aac: 'audio/aac', mp4: 'video/mp4', mov: 'video/quicktime', mkv: 'video/x-matroska', avi: 'video/x-msvideo', webm: 'video/webm', txt: 'text/plain', md: 'text/markdown', markdown: 'text/markdown', xml: 'text/xml', pdf: 'application/pdf', plc: 'application/x-sboard-plc', js: 'text/javascript', ts: 'text/plain', json: 'application/json', html: 'text/html', c: 'text/plain', cpp: 'text/plain', py: 'text/plain', rs: 'text/plain', go: 'text/plain', sh: 'text/plain' })[ext.toLowerCase()] || 'application/octet-stream';
+  }
+  F.guessMime = guessMime;
+
+  /* client data: the data storage model */
+  Exchange.clientDoc = data => Object.assign(header('client'), { client: { instance: Net.inst, items: { data } } });
+  Exchange.writeClientFile = async function (data) {
+    const fh = S.fileHandle; if (!fh) return;
+    const w = await fh.createWritable(); await w.write(Exchange.encode(Exchange.clientDoc(data), 'sbml')); await w.close();
+  };
+  F.storageChanged = async function () {
+    if (st().storage === 'file') {
+      if (root.showSaveFilePicker) {
+        try {
+          S.fileHandle = await root.showSaveFilePicker({ suggestedName: `sboard-${Net.inst}.sbml`, types: [{ description: 'sboard client data', accept: { 'application/xml': ['.sbml'] } }] });
+          await SB.KV.set(`sb:${Net.inst}:file`, S.fileHandle);
+          await Exchange.writeClientFile(App.collect()); toast(_t('클라이언트 데이터를 이 파일에 저장합니다: {0}', S.fileHandle.name));
+        } catch (e) { toast(_t('파일을 고르지 않았습니다. 저장 버튼으로 sbml 파일을 내려받을 수 있습니다')); }
+      } else toast(_t('이 브라우저는 파일 위치를 기억하지 못합니다. 저장 버튼으로 sbml 파일을 내려받으세요'));
+    } else { S.fileHandle = null; await SB.KV.del(`sb:${Net.inst}:file`); }
+    App.save();
+  };
+  /** file-oriented: read the remembered file again (needs a user gesture for the permission) */
+  F.restoreClientFile = async function () {
+    if (st().storage !== 'file') return false;
+    const fh = await SB.KV.get(`sb:${Net.inst}:file`);
+    if (!fh || !fh.getFile) return false;
+    try {
+      if (fh.queryPermission && (await fh.queryPermission({ mode: 'readwrite' })) !== 'granted' && (await fh.requestPermission({ mode: 'readwrite' })) !== 'granted') return false;
+      S.fileHandle = fh;
+      const d = Exchange.decode(await (await fh.getFile()).text());
+      if (d.kind === 'client') App.apply(d.client.items.data || d.client.items);
+      return true;
+    } catch (e) { return false; }
+  };
+  F.saveClientFile = async function () { await App.save(true); download(`sboard-${Net.inst}.sbml`, Exchange.encode(Exchange.clientDoc(App.collect()), 'sbml'), 'application/xml'); };
+  F.loadClientFile = async function () {
+    const f = await fileInput('.sbml,.skbd'); if (!f) return;
+    const d = Exchange.decode(await f.text()); if (d.kind !== 'client') throw new Error(_t('클라이언트 데이터 파일이 아닙니다'));
+    App.apply(d.client.items.data || d.client.items); await App.openCanvas(S.cid || S.canvases[0].id); App.save(); toast(_t('불러왔습니다'));
+  };
+
+  /* ---------------- calculator, graphs ---------------- */
+  const Calc = root.SBCalc;
+  F.calculator = function () {
+    const input = h('input', { style: 'width:100%', placeholder: 'sin(pi/6) + 2^10' });
+    const out = h('div', { style: 'font:20px ui-monospace,monospace;min-height:1.4em' });
+    const hist = h('div', { style: 'font:13px ui-monospace,monospace;color:var(--muted);max-height:120px;overflow:auto' });
+    let ans = 0;
+    const angle = h('select', null, h('option', { value: 'rad' }, 'rad'), h('option', { value: 'deg' }, 'deg'));
+    const run = () => {
+      try { ans = Calc.evaluate(Calc.parse(input.value), { angle: angle.value, vars: { ans } }); out.textContent = '= ' + Calc.fmt(ans); hist.prepend(h('div', null, `${input.value} = ${Calc.fmt(ans)}`)); }
+      catch (e) { out.textContent = e.message; }
+    };
+    input.addEventListener('keydown', e => { if (e.key === 'Enter') run(); });
+    const fn = ['sin(', 'cos(', 'tan(', 'asin(', 'ln(', 'log(', 'sqrt(', 'exp(', 'abs(', 'pi', 'e', '^', '!', 'ans'].map(s => h('button', { onclick: () => { input.value += s; input.focus(); } }, s));
+    const place = async () => { // the result as text on the canvas
+      run(); D.closeDialog();
+      const [p] = await pick(_t('결과를 놓을 위치를 찍으세요'), 1);
+      const text = `${input.value} = ${Calc.fmt(ans)}`, size = +st().text.size || 32, m = document.createElement('canvas').getContext('2d');
+      m.font = `${size}px system-ui, sans-serif`;
+      const c = document.createElement('canvas'); c.width = Math.ceil(m.measureText(text).width) + 4; c.height = Math.ceil(size * 1.3);
+      const g = c.getContext('2d'); g.font = m.font; g.textBaseline = 'top'; g.fillStyle = st().text.color; g.fillText(text, 2, 2);
+      App.newInk(R.rasterOf(c), Math.round(p[0]), Math.round(p[1]));
+    };
+    D.openDialog(_t('공학 계산기'), h('div', { style: 'display:flex;flex-direction:column;gap:8px' }, h('div', { class: 'row' }, input, angle, h('button', { class: 'primary', onclick: run }, '=')), out, h('div', { class: 'row' }, fn), SB.dialog.keyboard6(input), hist), [['닫기', null], [_t('캔버스에 놓기'), place, true]]);
+  };
+  F.graph = function () {
+    const g = Object.assign({}, st().calc);
+    const expr = h('input', { value: g.expr, style: 'flex:1' });
+    const x0 = h('input', { type: 'number', value: g.xr[0], style: 'width:80px' }), x1 = h('input', { type: 'number', value: g.xr[1], style: 'width:80px' });
+    const integ = h('input', { type: 'checkbox' }); integ.checked = !!g.integ;
+    const a = h('input', { type: 'number', value: g.ab[0], step: 'any', style: 'width:80px' }), b = h('input', { type: 'number', value: g.ab[1], step: 'any', style: 'width:80px' });
+    const w = h('input', { type: 'number', value: g.w, style: 'width:80px' }), hh = h('input', { type: 'number', value: g.h, style: 'width:80px' });
+    const angle = h('select', null, h('option', { value: 'rad' }, 'rad'), h('option', { value: 'deg' }, 'deg')); angle.value = g.angle;
+    const pv = h('canvas', { width: 360, height: 240, style: 'width:100%;border:1px solid var(--line);border-radius:8px;background:#fff' }), info = h('div', { style: 'font-size:13px;color:var(--muted)' });
+    const opts = () => ({ expr: expr.value, angle: angle.value, xr: [+x0.value, +x1.value], integ: integ.checked, ab: [+a.value, +b.value] });
+    const draw = () => { const c = pv.getContext('2d'); c.clearRect(0, 0, pv.width, pv.height); try { const r = Calc.renderGraph(c, pv.width, pv.height, opts()); info.textContent = r.integral != null ? `∫ = ${Calc.fmt(r.integral)}` : ''; } catch (e) { info.textContent = e.message; } };
+    for (const el of [expr, x0, x1, integ, a, b, angle]) el.addEventListener('input', draw);
+    const presets = h('div', { class: 'row' }, Calc.PRESETS.map(([label, e]) => h('button', { onclick: () => { expr.value = e; draw(); } }, label)));
+    const body = h('div', { style: 'display:flex;flex-direction:column;gap:8px' }, h('div', { class: 'row' }, 'f(x) =', expr, angle), presets,
+      h('div', { class: 'row' }, 'x:', x0, '…', x1), h('label', { class: 'row' }, integ, _t('적분 영역 색칠'), a, '…', b), pv, info, h('div', { class: 'row' }, _t('캔버스에 놓을 크기'), w, '×', hh));
+    setTimeout(draw, 20);
+    D.openDialog(_t('그래프 (graphing calc)'), body, [['닫기', null], [_t('캔버스에 놓기'), async () => {
+      Object.assign(st().calc, opts(), { w: +w.value, h: +hh.value }); App.save();
+      const [p] = await pick(_t('그래프를 놓을 좌측 상단을 찍으세요'), 1);
+      const c = document.createElement('canvas'); c.width = Math.max(40, +w.value); c.height = Math.max(40, +hh.value);
+      Calc.renderGraph(c.getContext('2d'), c.width, c.height, Object.assign(opts(), { color: st().brush.color }));
+      App.newInk(R.rasterOf(c), Math.round(p[0]), Math.round(p[1]));
+    }, true]]);
+  };
+
+  /* ---------------- advas: radius by a tapped point or a drawn circle ---------------- */
+  F.radiusPanel = function (mode) {
+    const size = 280, c = h('canvas', { width: size, height: size, style: 'width:280px;height:280px;background:var(--panel2);border-radius:10px;touch-action:none' });
+    const g = c.getContext('2d'), cx = size / 2, cy = size / 2, info = h('div', null, mode === 'tap' ? _t('가운데 점에서 떨어진 곳을 찍으면 그 거리가 반지름이 됩니다') : _t('가운데 점을 중심으로 원을 그리세요. 이미 그린 선에 닿으면 끝납니다'));
+    const fn = (() => { try { return Calc.compile(String(st().advas.rFn || 'r').replace(/\br\b/g, 'x')); } catch (e) { return x => x; } })();
+    const base = () => { g.clearRect(0, 0, size, size); g.fillStyle = '#e03131'; g.beginPath(); g.arc(cx, cy, 3, 0, Math.PI * 2); g.fill(); };
+    base();
+    const setR = d => { let r; try { r = fn(d); } catch (e) { r = d; } if (!isFinite(r) || r <= 0) { info.textContent = _t('함수 결과가 양수가 아닙니다'); return; } st().advas.r = Math.round(r * 100) / 100; App.save(); info.textContent = _t('인식 {0} → 반지름 {1}', Calc.fmt(d), st().advas.r); };
+    const pos = e => { const r = c.getBoundingClientRect(); return [(e.clientX - r.left) * size / r.width, (e.clientY - r.top) * size / r.height]; };
+    let pts = null, done = false;
+    c.addEventListener('pointerdown', e => { c.setPointerCapture(e.pointerId); const p = pos(e); if (mode === 'tap') { base(); g.strokeStyle = '#1971c2'; g.beginPath(); g.arc(cx, cy, Math.hypot(p[0] - cx, p[1] - cy), 0, Math.PI * 2); g.stroke(); setR(Math.hypot(p[0] - cx, p[1] - cy)); } else { pts = [p]; done = false; base(); } });
+    const GAP = 18, NEAR = 5;
+    c.addEventListener('pointermove', e => {
+      if (mode !== 'circle' || !pts || done) return;
+      const p = pos(e);
+      // the stroke is laid only behind the pen, at least GAP away from it; touching a laid part ends the input (checked first)
+      let along = 0, k = pts.length - 1;
+      while (k > 0 && along < GAP) { along += Math.hypot(pts[k][0] - pts[k - 1][0], pts[k][1] - pts[k - 1][1]); k--; }
+      for (let i = 1; i <= k; i++) {
+        const a = pts[i - 1], b = pts[i], dx = b[0] - a[0], dy = b[1] - a[1], L = dx * dx + dy * dy, t = L ? Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / L)) : 0;
+        if (Math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy) < NEAR) { done = true; finishCircle(); return; }
+      }
+      pts.push(p);
+      base(); g.strokeStyle = '#1971c2'; g.lineWidth = 2; g.beginPath();
+      for (let i = 0; i <= k; i++) i ? g.lineTo(pts[i][0], pts[i][1]) : g.moveTo(pts[i][0], pts[i][1]);
+      g.stroke();
+    });
+    c.addEventListener('pointerup', () => { if (mode === 'circle' && pts && !done) { done = true; finishCircle(); } });
+    function finishCircle() {
+      const ds = pts.map(p => Math.hypot(p[0] - cx, p[1] - cy)).sort((a, b) => a - b);
+      if (ds.length < 3) return;
+      const v = st().advas.pick === 'min' ? ds[0] : st().advas.pick === 'max' ? ds[ds.length - 1] : ds[Math.floor(ds.length / 2)];
+      setR(v);
+    }
+    D.openDialog(mode === 'tap' ? _t('점을 찍어 반지름 설정') : _t('원을 그려 반지름 설정'), h('div', { style: 'display:flex;flex-direction:column;align-items:center;gap:8px' }, c, info, h('div', { style: 'font-size:12px;color:var(--muted)' }, 'f(r) = ' + st().advas.rFn)));
+  };
+
+  /* ---------------- segObj ---------------- */
+  const SEGOBJ_TYPES = /^(image\/(jpeg|png|bmp|gif|webp)|audio\/(mpeg|wav|x-wav|opus|ogg|x-ms-wma|midi|mid|aac|mp4|x-m4a)|video\/(mp4|quicktime|x-matroska|x-msvideo|webm)|text\/(plain|markdown|xml|html|javascript)|application\/(xml|pdf|json|x-sboard-plc))$/;
+  F.objUpload = async function () {
+    const f = await fileInput(''); if (!f) return;
+    const info = App.canvasInfo(), limit = info.segObj && info.segObj.limit, mime = f.type || guessMime(f.name);
+    if ((limit && f.size > limit) || !SEGOBJ_TYPES.test(mime)) {
+      // over the limit or not a supported format: a virtual segObj (the file on the server, no versioning)
+      const r = await Net.api('POST', `/canvases/${S.cid}/vobj?name=${encodeURIComponent(f.name)}&mime=${encodeURIComponent(mime)}`, f);
+      const ref = C.utf8.encode(JSON.stringify({ canvas: S.cid, id: r.id, size: r.size }));
+      const [p] = await pick(_t('가상 segObj를 놓을 위치를 찍으세요'), 1);
+      App.op('virtual', App.newId(), 'NEW', [Math.round(p[0]), Math.round(p[1]), 96, 96, { t: 'o', mime, name: f.name, role: 'vobj', data: ref }]);
+      toast(_t('용량 제한을 넘거나 지원하지 않는 형식이라 가상 segObj로 저장했습니다')); return;
+    }
+    await F.placeObject(f, 'segobj', 'main');
+  };
+  F.plcNew = async function () {
+    const name = await D.askText(_t('plc 이름'), 'feed'); if (!name) return;
+    const [p] = await pick(_t('놓을 위치를 찍으세요'), 1);
+    App.op('main', App.newId(), 'NEW', [Math.round(p[0]), Math.round(p[1]), 96, 96, { t: 'o', mime: 'application/x-sboard-plc', name: name.trim() + '.plc', role: 'segobj', data: C.utf8.encode(JSON.stringify({ posts: [] })) }]);
+  };
+  F.vobjList = async function () {
+    const r = await Net.get(`/canvases/${S.cid}/vobj`);
+    if (!r.files.length) { toast(_t('가상 segObj 파일이 없습니다')); return; }
+    const f = await D.choose(_t('가상 segObj (서버에 저장된 파일)'), r.files.map(x => ({ label: x.name, desc: `${x.mime} · ${x.size} B`, value: x }))); if (!f) return;
+    await vobjOpen({ canvas: S.cid, id: f.id }, f.name, f.mime);
+  };
+  async function vobjOpen(ref, name, mime) {
+    const r = await Net.api('GET', `/canvases/${ref.canvas}/vobj/${ref.id}`, undefined, { raw: true });
+    const blob = await r.blob();
+    viewer(name + ' (' + _t('가상 segObj') + ')', previewOf(new Uint8Array(await blob.arrayBuffer()), mime, name), [
+      h('button', { onclick: () => download(name, blob) }, _t('내려받기 (외부 앱으로 열기)')),
+      h('button', { onclick: async () => { const f = await fileInput(''); if (!f) return; await Net.api('POST', `/canvases/${ref.canvas}/vobj?id=${ref.id}&name=${encodeURIComponent(f.name)}&mime=${encodeURIComponent(f.type || guessMime(f.name))}`, f); toast(_t('파일을 교체했습니다')); } }, _t('파일 교체')),
+    ]);
+  }
+  function viewer(title, body, buttons) {
+    const v = document.getElementById('viewer');
+    v.replaceChildren(h('div', { class: 'bar' }, h('b', null, title), buttons || [], h('button', { onclick: () => { v.classList.add('hidden'); v.replaceChildren(); } }, _t('닫기'))), h('div', { class: 'body' }, body));
+    v.classList.remove('hidden');
+  }
+  function previewOf(data, mime, name) {
+    const url = URL.createObjectURL(new Blob([data], { type: mime }));
+    if (/^image\//.test(mime)) return h('img', { src: url, alt: name });
+    if (/^audio\//.test(mime)) return h('audio', { src: url, controls: true });
+    if (/^video\//.test(mime)) return h('video', { src: url, controls: true });
+    if (/pdf/.test(mime)) return h('iframe', { src: url, title: name, style: 'height:80vh' });
+    if (/^text\/|xml|json/.test(mime)) return h('pre', { style: 'white-space:pre-wrap' }, C.utf8.decode(data));
+    return h('div', null, _t('미리보기를 지원하지 않는 형식입니다. 내려받아 외부 앱으로 여세요.'));
+  }
+  /** replaces an object segment's content: a new segment at the same place, the old one removed (both in history) */
+  function replaceObject(world, id, src) {
+    const g = App.state(world).segs[id], nid = App.newId();
+    App.op(world, nid, 'NEW', [g.x, g.y, g.w, g.h, src]); App.op(world, id, 'DEL', []);
+    S.sel = S.sel.map(x => x === id ? nid : x);
+    return nid;
+  }
+  F.openSegment = async function (id) {
+    const world = App.worldOf(id), g = App.state(world).segs[id];
+    if (g.k !== 'o') { toast(_t('세그먼트 {0}: {1},{2} {3}×{4}', id, g.x, g.y, g.w, g.h)); return; }
+    await R.ensure([g.src]);
+    const s = R.sources.get(g.src); if (!s) { toast(_t('받아오는 중입니다')); return; }
+    if (s.role === 'vobj') { const ref = JSON.parse(C.utf8.decode(s.data)); return vobjOpen(ref, s.name, s.mime); }
+    if (s.mime === 'application/x-sboard-plc') return plcOpen(world, id, s);
+    const textual = /^text\/|xml|json|javascript/.test(s.mime) || /\.(txt|md|xml|html|js|ts|c|cpp|h|cs|m|java|kt|rs|zig|pl|go|sh|bash|zsh|py|json)$/i.test(s.name);
+    if (textual && SB.WitmedView) {
+      let cur = id;
+      return SB.WitmedView.open({
+        text: C.utf8.decode(s.data), name: s.name,
+        save: (text, name) => {
+          const now = App.state(world).segs[cur]; if (!now) throw new Error(_t('세그먼트가 없어졌습니다'));
+          cur = replaceObject(world, cur, { t: 'o', mime: guessMime(name) === 'application/octet-stream' ? s.mime : guessMime(name), name, role: s.role, data: C.utf8.encode(text) });
+          return { version: App.world(world).length };
+        },
+      });
+    }
+    viewer(s.name, previewOf(s.data, s.mime, s.name), [h('button', { onclick: () => download(s.name, new Blob([s.data], { type: s.mime })) }, _t('내려받기'))]);
+  };
+  /* plc (Penless Canvas): a feed of other segObjs with comments; "#3" in a comment links to post 3 */
+  function plcOpen(world, id, s) {
+    let doc; try { doc = JSON.parse(C.utf8.decode(s.data)); } catch (e) { doc = { posts: [] }; }
+    let cur = id;
+    const body = h('div', { class: 'feed' });
+    const linkify = text => esc(text).replace(/#(\d+)/g, (m, n) => `<a href="#" data-post="${n}">#${n}</a>`);
+    const render = () => {
+      body.replaceChildren(...doc.posts.map((p, i) => {
+        const el = h('div', { class: 'post', id: 'post-' + (i + 1) }, h('div', { class: 'n' }, `#${i + 1} · ${new Date(p.at).toLocaleString()}`));
+        if (p.seg) { const gg = App.state(world).segs[p.seg]; const ss = gg && R.sources.get(gg.src); el.append(h('div', null, h('button', { onclick: () => F.openSegment(p.seg) }, (ss ? R.iconOf(ss.mime) + ' ' + ss.name : _t('(지워진 segObj)'))))); }
+        el.append(h('div', { html: linkify(p.text || '') }));
+        return el;
+      }));
+      body.querySelectorAll('a[data-post]').forEach(a => a.addEventListener('click', e => { e.preventDefault(); const t = document.getElementById('post-' + a.dataset.post); if (t) t.scrollIntoView({ behavior: 'smooth' }); }));
+    };
+    const add = async () => {
+      const stt = App.state(world), objs = stt.order.filter(x => stt.segs[x].k === 'o' && x !== cur);
+      const segChoice = objs.length ? await D.choose(_t('게시할 segObj (닫기: 글만)'), objs.map(x => { const ss = R.sources.get(stt.segs[x].src); return { label: ss ? ss.name : x, value: x }; })) : null;
+      const text = await D.askText(_t('코멘트 (#번호로 다른 게시물 참조)'), '', { multiline: true });
+      if (text == null && !segChoice) return;
+      doc.posts.push({ seg: segChoice || null, text: text || '', at: Date.now() });
+      cur = replaceObject(world, cur, { t: 'o', mime: s.mime, name: s.name, role: s.role, data: C.utf8.encode(JSON.stringify(doc)) });
+      render();
+    };
+    render();
+    viewer('🗂 ' + s.name, body, [h('button', { class: 'primary', onclick: add }, _t('게시'))]);
+  }
+
+  /* ---------------- settings: variant, themes, instances ---------------- */
+  F.setVariant = async function (v) {
+    st().variant = v; App.save();
+    try { await Net.post(`/instances/${Net.inst}`, { variant: v }); S.info.instance.variant = v; } catch (e) { /* local choice still holds */ }
+    SB.UI.layout(); SB.UI.reset(); SB.UI.refresh();
+  };
+  F.applyTheme = () => SB.Theme.apply(st().theme, st().dark);
+  F.themeMenu = function () {
+    const mk = t => ({ id: 'th:' + t.name, label: t.name, icon: '●', kind: 'action', cur: () => st().theme === t.name, run: () => { st().theme = t.name; F.applyTheme(); App.save(); App.render(); } });
+    return [
+      { id: 'thDark', label: _t('다크 테마'), icon: '◐', kind: 'param', param: { type: 'bool', get: () => st().dark, set: v => { st().dark = v; F.applyTheme(); App.save(); App.render(); } }, value: () => st().dark ? _t('켬') : _t('끔') },
+      ...SB.Theme.MOODS.map(m => ({ id: 'mood:' + m.id, label: m.ko, icon: '🎨', kind: 'sub', items: () => SB.Theme.all().filter(t => t.mood === m.id).map(mk) })),
+      { id: 'thNew', label: _t('사용자 테마 만들기'), icon: '＋', kind: 'action', run: F.themeCreate },
+      { id: 'thDel', label: _t('사용자 테마 삭제'), icon: '🗑', kind: 'action', run: async () => { const t = await D.choose(_t('삭제할 테마'), SB.Theme.custom.map(x => ({ label: x.name, value: x.name }))); if (!t) return; await Net.del('/themes/' + encodeURIComponent(t)); await F.loadThemes(); } },
+      { id: 'thEditor', label: _t('witmed에 sboard 테마'), icon: '⌨', kind: 'param', param: { type: 'bool', get: () => st().editorTheme === 'sboard', set: v => { st().editorTheme = v ? 'sboard' : 'dark'; App.save(); } }, value: () => st().editorTheme === 'sboard' ? _t('켬') : _t('끔') },
+    ];
+  };
+  F.loadThemes = async function () { try { SB.Theme.custom = (await Net.get('/themes')).themes; } catch (e) { SB.Theme.custom = []; } };
+  F.themeCreate = async function () {
+    const cur = SB.Theme.find(st().theme);
+    const name = h('input', { placeholder: _t('이름') }), mood = h('select', null, SB.Theme.MOODS.map(m => h('option', { value: m.id }, m.ko)));
+    const col = v => h('input', { type: 'color', value: v });
+    const acc = col(cur.accent), sec = col(cur.secondary), pt = col(cur.point);
+    const alter = h('select', null, Object.entries(SB.Theme.ALTERS).map(([k, v]) => h('option', { value: k }, `${k} — ${v}`))); alter.value = cur.alter;
+    const ok = await D.openDialog(_t('사용자 테마 만들기'), h('div', { style: 'display:grid;grid-template-columns:auto 1fr;gap:8px;align-items:center' },
+      _t('이름'), name, _t('분위기'), mood, _t('액센트'), acc, _t('액센트 효과'), alter, _t('세컨더리'), sec, _t('포인트'), pt), [['취소', false], ['저장', true, true]]);
+    if (!ok || !name.value.trim()) return;
+    await Net.post('/themes', { name: name.value.trim(), mood: mood.value, accent: acc.value, alter: alter.value, secondary: sec.value, point: pt.value });
+    await F.loadThemes(); st().theme = name.value.trim(); F.applyTheme(); App.save();
+  };
+  F.setAutoFlip = async function (v) { const r = await Net.post('/display', { autoFlip: v }); S.info.autoFlip = r.autoFlip; SB.UI.refresh(); };
+  F.instanceMenu = function () {
+    const i = S.info.instance;
+    return [
+      { id: 'iInfo', label: `${i.name}`, icon: '🍱', kind: 'action', wide: true, value: () => location.origin + (i.id === 'root' ? '/' : '/' + i.id), run: () => toast(location.origin + (i.id === 'root' ? '/' : '/' + i.id)) },
+      { id: 'iRename', label: _t('인스턴스 이름 바꾸기'), icon: '✎', kind: 'action', run: async () => { const v = await D.askText(_t('인스턴스 이름'), i.name); if (!v) return; await Net.post(`/instances/${i.id}`, { name: v.trim() }); S.info.instance.name = v.trim(); SB.UI.refresh(); } },
+      { id: 'iPw', label: _t('비밀번호 설정/해제'), icon: '🔒', kind: 'action', run: F.passwordDialog },
+      { id: 'iNew', label: _t('새 인스턴스 열기'), icon: '＋', kind: 'action', run: () => root.open('/inst', '_blank') },
+      { id: 'iTerm', label: _t('이 인스턴스 종료'), icon: '⏻', kind: 'action', when: () => i.id !== 'root', run: F.terminateSelf },
+    ].filter(x => !x.when || x.when());
+  };
+  F.passwordDialog = async function () {
+    const i = S.info.instance;
+    const old = h('input', { type: 'password', placeholder: _t('현재 비밀번호 (있을 때)'), autocomplete: 'current-password' }), nw = h('input', { type: 'password', placeholder: _t('새 비밀번호 (비우면 해제)'), autocomplete: 'new-password' });
+    const ok = await D.openDialog(_t('비밀번호'), h('div', { style: 'display:flex;flex-direction:column;gap:8px' }, i.password ? old : null, nw, h('div', { style: 'font-size:12px;color:var(--muted)' }, _t('솔트를 넣은 해시로 서버의 data/cred/에 저장됩니다'))), [['취소', false], ['저장', true, true]]);
+    if (!ok) return;
+    await Net.post(`/instances/${i.id}`, { password: nw.value, oldPassword: old.value });
+    S.info.instance.password = !!nw.value;
+    if (nw.value) await Net.post('/login', { inst: i.id, password: nw.value });
+    toast(nw.value ? _t('비밀번호를 설정했습니다') : _t('비밀번호를 해제했습니다'));
+  };
+  F.terminateSelf = async function () {
+    const i = S.info.instance;
+    let password = '';
+    if (i.password) { const v = await D.askText(_t('종료하려면 비밀번호를 입력하세요'), '', { type: 'password', keyboard: false }); if (v == null) return; password = v; }
+    else if (!await D.confirm(_t('인스턴스 종료'), _t('{0} 인스턴스를 종료할까요?', i.id))) return;
+    await App.commit(true);
+    await Net.post(`/instances/${i.id}/term`, { password });
+    S.ended = true; SB.Greeter.ended(_t('인스턴스를 종료했습니다'));
+  };
+  F.logout = async function () { await Net.post('/logout', { inst: Net.inst }); location.reload(); };
+
+  /* ---------------- root administration ---------------- */
+  async function chooseInstance(title, filter) {
+    const r = await Net.get('/instances');
+    const list = r.instances.filter(x => x.id !== 'root' && (!filter || filter(x)));
+    if (!list.length) { toast(_t('인스턴스가 없습니다')); return null; }
+    return D.choose(title, list.map(x => ({ label: `${x.name} (${x.id})`, desc: `${x.variant} · ${(x.caps || []).join(' ')}${x.role ? ' · role ' + x.role : ''}${x.parent ? ' · ↑' + x.parent : ''}${x.password ? ' · 🔒' : ''}`, value: x })));
+  }
+  F.adminMenu = function () {
+    return [
+      { id: 'adCaps', label: _t('인스턴스 권한 (capability)'), icon: '🔑', kind: 'action', run: async () => {
+        const x = await chooseInstance(_t('권한을 바꿀 인스턴스')); if (!x) return;
+        const boxes = S.info.caps.map(c => { const b = h('input', { type: 'checkbox' }); b.checked = x.caps.includes(c); return [c, b]; });
+        const ok = await D.openDialog(`${x.name} (${x.id})`, h('div', { style: 'display:flex;flex-direction:column;gap:6px' }, boxes.map(([c, b]) => h('label', { class: 'row' }, b, c))), [['취소', false], ['저장', true, true]]);
+        if (ok) { await Net.post(`/instances/${x.id}`, { caps: boxes.filter(([, b]) => b.checked).map(([c]) => c) }); toast(_t('저장했습니다')); }
+      } },
+      { id: 'adRename', label: _t('인스턴스 이름 바꾸기'), icon: '✎', kind: 'action', run: async () => { const x = await chooseInstance(_t('이름을 바꿀 인스턴스')); if (!x) return; const v = await D.askText(_t('새 이름'), x.name); if (v) await Net.post(`/instances/${x.id}`, { name: v.trim() }); } },
+      { id: 'adVariant', label: _t('인스턴스 입력단 유형'), icon: '▤', kind: 'action', run: async () => { const x = await chooseInstance(_t('유형을 바꿀 인스턴스')); if (!x) return; const v = await D.choose(_t('입력단 유형'), ['integrated', 'synced', 'local-cached', 'dedicated'].map(k => ({ label: k, value: k }))); if (v) await Net.post(`/instances/${x.id}`, { variant: v }); } },
+      { id: 'adTerm', label: _t('강제 종료 (비밀번호 없이)'), icon: '⏻', kind: 'action', run: async () => { const x = await chooseInstance(_t('종료할 인스턴스')); if (!x) return; if (await D.confirm(_t('강제 종료'), _t('{0} 인스턴스를 종료할까요?', x.id))) { await Net.post(`/instances/${x.id}/term`, { force: true }); toast(_t('종료했습니다')); } } },
+      { id: 'adNew', label: _t('새 인스턴스 만들기'), icon: '＋', kind: 'action', run: async () => { const r = await Net.post('/instances', {}); toast(location.origin + '/' + r.id, 6000); } },
+    ];
+  };
+  F.sessionMenu = function () {
+    const on = S.info.session, me = Net.inst;
+    const items = [];
+    if (me === 'root') items.push({ id: 'ssOn', label: _t('session 모드'), icon: '🏛', kind: 'param', param: { type: 'bool', get: () => S.info.session, set: async v => { await Net.post('/session', { on: v }); S.info.session = v; SB.UI.reset(); SB.UI.refresh(); } }, value: () => S.info.session ? _t('켬') : _t('끔') });
+    if (!on) return items;
+    items.push(
+      { id: 'ssBuild', label: _t('역할 빌드'), icon: '🧱', kind: 'action', run: F.roleBuild },
+      { id: 'ssAssign', label: _t('직계 하위에 역할 할당'), icon: '🏷', kind: 'action', run: async () => {
+        const x = await chooseInstance(_t('역할을 줄 직계 하위 인스턴스'), i => me === 'root' || i.parent === me); if (!x) return;
+        const tags = (await Net.get('/roles')).tags;
+        const r = await D.choose(_t('역할'), Object.entries(tags).map(([k, v]) => ({ label: k, desc: `${v.caps.join(' ')} · scope ${v.scope.join(' ')}`, value: k }))); if (!r) return;
+        const out = await Net.post(`/instances/${x.id}`, { role: r }); toast(_t('할당했습니다 (마스킹 후: {0})', out.caps.join(' ') || '-'));
+      } },
+      { id: 'ssParent', label: _t('소속 / 위임'), icon: '🌳', kind: 'action', run: async () => {
+        const x = await chooseInstance(me === 'root' ? _t('소속을 바꿀 인스턴스') : _t('위임할 직계 하위 인스턴스'), i => me === 'root' || i.parent === me); if (!x) return;
+        const r = await Net.get('/instances');
+        const p = await D.choose(_t('새 실질적 직계 상위'), [{ label: _t('(루트만)'), value: 'root' }].concat(r.instances.filter(i => i.id !== x.id && i.id !== 'root').map(i => ({ label: `${i.name} (${i.id})`, value: i.id })))); if (!p) return;
+        await Net.post(`/instances/${x.id}`, { parent: p }); toast(_t('바꿨습니다'));
+      } },
+      { id: 'ssChild', label: _t('직계 하위 인스턴스 만들기'), icon: '＋', kind: 'action', when: () => App.can('sys/destructive'), run: async () => { const r = await Net.post('/instances', {}); toast(location.origin + '/' + r.id, 6000); } },
+      { id: 'ssTerm', label: _t('직계 하위 인스턴스 종료'), icon: '⏻', kind: 'action', when: () => App.can('sys/destructive'), run: async () => { const x = await chooseInstance(_t('종료할 직계 하위'), i => me === 'root' || i.parent === me); if (x && await D.confirm(_t('종료'), x.id)) await Net.post(`/instances/${x.id}/term`, { force: true }); } },
+    );
+    return items.filter(x => !x.when || x.when());
+  };
+  /** role build: an empty temporary role space; select one source tag and commit, as often as needed; the override;
+   *  then masking by this instance's own capabilities and scope, saved as <instance>_<name> */
+  F.roleBuild = async function () {
+    let view = await Net.post('/roles/build', { action: 'start' });
+    const tags = (await Net.get('/roles')).tags;
+    for (;;) {
+      const body = h('div', { style: 'display:flex;flex-direction:column;gap:6px;font-size:14px' },
+        h('div', null, _t('임시 role space: {0}', view.caps.join(' ') || '-'), h('br'), 'scope: ' + (view.scope.join(' ') || '-')),
+        h('div', null, _t('선택한 태그: {0}', view.selected || '-')), h('div', { style: 'color:var(--muted)' }, _t('결과(마스킹 전): {0} · scope {1}', view.result.caps.join(' ') || '-', view.result.scope.join(' ') || '-')));
+      const a = await D.openDialog(_t('역할 빌드'), body, [['취소', null], [_t('태그 선택'), 'select'], [_t('커밋 (병합)'), 'commit'], ['override', 'override'], [_t('완료'), 'finish', true]]);
+      if (!a) return;
+      try {
+        if (a === 'select') { const t = await D.choose(_t('source role tag'), Object.entries(tags).map(([k, v]) => ({ label: k, desc: v.caps.join(' ') + ' · ' + v.scope.join(' '), value: k }))); if (t) view = await Net.post('/roles/build', { action: 'select', tag: t }); }
+        else if (a === 'commit') view = await Net.post('/roles/build', { action: 'commit' });
+        else if (a === 'override') {
+          const ac = await D.askText(_t('부여할 권한 (공백 구분)'), view.override.add.caps.join(' ')), rc = await D.askText(_t('제거할 권한'), view.override.remove.caps.join(' '));
+          const as = await D.askText(_t('부여할 스코프 (캔버스 id, *)'), view.override.add.scope.join(' ')), rs = await D.askText(_t('제거할 스코프'), view.override.remove.scope.join(' '));
+          const sp = v => String(v || '').split(/\s+/).filter(Boolean);
+          view = await Net.post('/roles/build', { action: 'override', add: { caps: sp(ac), scope: sp(as) }, remove: { caps: sp(rc), scope: sp(rs) } });
+        } else if (a === 'finish') {
+          const name = await D.askText(_t('역할 이름 (저장 이름: {0}_이름)', Net.inst), ''); if (!name) continue;
+          const r = await Net.post('/roles/build', { action: 'finish', name: name.trim() });
+          toast(_t('역할 {0}: {1}', r.name, r.caps.join(' ') || '-'), 5000); return;
+        }
+      } catch (e) { toast(e.message); }
+    }
+  };
+})(typeof self !== 'undefined' ? self : this);

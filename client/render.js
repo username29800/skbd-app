@@ -1,0 +1,103 @@
+/* sboard pad: the segment source buffer on the browser side and drawing a state (shared by the pad and the display). */
+(function (root) {
+  'use strict';
+  const SB = root.SB, H = root.SBHistory;
+  const sources = new H.Sources();
+  const bitmaps = new Map(), images = new Map();
+  const wanted = new Set();
+  let fetchT = null;
+  const Render = { sources, onReady: null };
+
+  const ICONS = [[/^image\//, '🖼'], [/^audio\//, '🎵'], [/^video\//, '🎬'], [/pdf/, '📕'], [/markdown/, '📝'], [/xml|html/, '🏷'], [/^text\//, '📄'], [/plc/, '🗂'], [/vobj|octet/, '📦']];
+  Render.iconOf = mime => { for (const [re, ic] of ICONS) if (re.test(mime || '')) return ic; return '📦'; };
+
+  /** a canvas element with the source's pixels, or null (then it is fetched and onReady() runs when it is here) */
+  Render.drawable = function (id) {
+    if (bitmaps.has(id)) return bitmaps.get(id);
+    let s = null;
+    try { s = sources.get(id); } catch (e) { s = null; }
+    if (!s) { want(id); return null; }
+    if (s.t !== 'r') return null;
+    const c = document.createElement('canvas'); c.width = Math.max(1, s.w); c.height = Math.max(1, s.h);
+    if (s.w && s.h) c.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(s.data), s.w, s.h), 0, 0);
+    bitmaps.set(id, c);
+    return c;
+  };
+  /** an object source (segObj / attachment) or null (fetched) */
+  Render.object = function (id) { const s = sources.get(id); if (!s) want(id); return s && s.t === 'o' ? s : null; };
+  function want(id) {
+    if (!id || wanted.has(id)) return;
+    wanted.add(id);
+    clearTimeout(fetchT); fetchT = setTimeout(Render.fetchWanted, 20);
+  }
+  Render.fetchWanted = async function () {
+    const ids = Array.from(wanted).filter(id => !sources.has(id)); wanted.clear();
+    if (!ids.length) return;
+    try {
+      for (let i = 0; i < ids.length; i += 400) {
+        const r = await SB.Net.post('/sources', { ids: ids.slice(i, i + 400) });
+        for (const id in r.sources) sources.putText(id, r.sources[id]);
+      }
+    } catch (e) { setTimeout(() => ids.forEach(want), 3000); return; }
+    if (Render.onReady) Render.onReady();
+  };
+  /** make sure every source of a state is here (or on its way) */
+  Render.prefetch = function (st) { for (const id of st.order) { const g = st.segs[id]; if (g.k === 'o') Render.object(g.src); else Render.drawable(g.src); } };
+  Render.ensure = async function (ids) { ids.forEach(id => { try { if (!sources.get(id)) want(id); } catch (e) { want(id); } }); await Render.fetchWanted(); };
+
+  function imageOf(id, s) {
+    if (images.has(id)) return images.get(id);
+    images.set(id, null);
+    const blob = new Blob([s.data], { type: s.mime });
+    (root.createImageBitmap ? createImageBitmap(blob) : Promise.reject()).then(b => { images.set(id, b); if (Render.onReady) Render.onReady(); }).catch(() => images.set(id, false));
+    return null;
+  }
+  function drawObject(ctx, g, s, scale) {
+    ctx.save();
+    if (s && s.role === 'attachment' && /^image\//.test(s.mime)) {
+      const img = imageOf(g.src, s);
+      if (img) { ctx.drawImage(img, g.x, g.y, g.w, g.h); ctx.restore(); return; }
+    }
+    const side = Math.min(g.w, g.h);
+    ctx.fillStyle = 'rgba(127,127,127,0.12)'; ctx.strokeStyle = 'rgba(127,127,127,0.6)'; ctx.lineWidth = 1 / scale;
+    ctx.fillRect(g.x, g.y, side, side); ctx.strokeRect(g.x, g.y, side, side);
+    ctx.font = `${Math.round(side * 0.42)}px system-ui, sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillStyle = '#333';
+    ctx.fillText(s ? Render.iconOf(s.mime) : '…', g.x + side / 2, g.y + side * 0.42);
+    const name = s ? s.name : '';
+    ctx.font = `${Math.max(9, Math.round(side * 0.13))}px system-ui, sans-serif`;
+    ctx.fillStyle = 'rgba(0,0,0,0.65)'; const tw = Math.min(ctx.measureText(name).width + 8, side * 2);
+    ctx.fillRect(g.x + side / 2 - tw / 2, g.y + side * 0.78, tw, side * 0.18);
+    ctx.fillStyle = '#fff'; ctx.fillText(name.length > 28 ? name.slice(0, 26) + '…' : name, g.x + side / 2, g.y + side * 0.87, side * 2);
+    ctx.restore();
+  }
+  /** draws the segments of st (ctx in canvas coordinates). o: { alpha, scale, onlyIds } */
+  Render.drawState = function (ctx, st, o) {
+    o = o || {};
+    ctx.save();
+    if (o.alpha != null) ctx.globalAlpha = o.alpha;
+    for (const id of st.order) {
+      const g = st.segs[id];
+      if (o.skip && o.skip.has(id)) continue;
+      if (g.k === 'o') { drawObject(ctx, g, Render.object(g.src), o.scale || 1); continue; }
+      const c = Render.drawable(g.src);
+      if (c) ctx.drawImage(c, g.x, g.y);
+    }
+    ctx.restore();
+  };
+  /** the canvas as one picture (exports; canvas to snippet): an offscreen canvas element */
+  Render.compose = function (st, vst, bg) {
+    const c = document.createElement('canvas'); c.width = st.w; c.height = st.h;
+    const g = c.getContext('2d');
+    if (bg) { g.fillStyle = bg; g.fillRect(0, 0, st.w, st.h); }
+    Render.drawState(g, st);
+    if (vst) Render.drawState(g, vst);
+    return c;
+  };
+  /** pixels of a canvas element region -> raster source */
+  Render.rasterOf = function (canvas, x, y, w, h) {
+    const d = canvas.getContext('2d').getImageData(x || 0, y || 0, w || canvas.width, h || canvas.height);
+    return { t: 'r', w: d.width, h: d.height, data: new Uint8ClampedArray(d.data) };
+  };
+  Render.forget = () => { bitmaps.clear(); };
+  SB.Render = Render;
+})(typeof self !== 'undefined' ? self : this);
