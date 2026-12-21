@@ -39,16 +39,21 @@ test('segObj previews: images and documents previewed, XML (and markup like it) 
   assert.strictEqual(k('audio/mpeg', 'a.mp3'), 'audio'); assert.strictEqual(k('application/zip', 'a.zip'), 'none');
 });
 
+/* what the DOM's own replaceChildren()/append() do with their arguments: a node stays a node, anything else (an array,
+   null, a number) becomes text through String(). The fakes below behave the same, so a stringified child shows up. */
+const asDom = c => c.map(x => x && typeof x === 'object' && 'tag' in x ? x : String(x));
+const stray = kids => kids.filter(k => typeof k === 'string' && (/\[object /.test(k) || k === 'null' || k === 'undefined' || k === 'false'));
+
 test('the menu has a vertical navigation bar: home, back and the top-level groups', () => {
   const SB = global.SB;
   const made = [];
   const realH = SB.util.h;
-  const fake = (tag, attrs, ...kids) => { const n = { tag, attrs: attrs || {}, kids: kids.flat().filter(x => x != null && x !== false), append() {}, addEventListener() {}, replaceChildren(...c) { this.kids = c; } }; made.push(n); return n; };
+  const fake = (tag, attrs, ...kids) => { const n = { tag, attrs: attrs || {}, kids: kids.flat().filter(x => x != null && x !== false), append() {}, addEventListener() {}, replaceChildren(...c) { this.kids = asDom(c); } }; made.push(n); return n; };
   SB.util.h = fake;
   try {
     const src = fs.readFileSync(path.join(__dirname, '..', 'client', 'menu.js'), 'utf8');
     vm.runInThisContext(src, { filename: 'menu.js' }); // menu.js again, with the recording h
-    const box = { id: 'side', classList: { contains: () => false }, replaceChildren(...c) { this.kids = c; } };
+    const box = { id: 'side', classList: { contains: () => false }, replaceChildren(...c) { this.kids = asDom(c); } };
     global.document = new Proxy(global.document, { get: (t, key) => key === 'getElementById' ? (id => id === 'side' ? box : t.getElementById(id)) : t[key] });
     SB.S.settings.variant = 'dedicated';
     SB.UI.refresh();
@@ -63,9 +68,9 @@ test('the menu has a vertical navigation bar: home, back and the top-level group
 test('screen-edge bars: left menu buttons (top-level groups), bottom tool bar (advas brush only on advas canvases)', () => {
   const SB = global.SB;
   const made = [], realH = SB.util.h;
-  SB.util.h = (tag, attrs, ...kids) => { const n = { tag, attrs: attrs || {}, kids: kids.flat().filter(x => x != null && x !== false), append() {}, addEventListener() {}, replaceChildren(...c) { this.kids = c.flat().filter(x => x != null && x !== false); } }; made.push(n); return n; };
+  SB.util.h = (tag, attrs, ...kids) => { const n = { tag, attrs: attrs || {}, kids: kids.flat().filter(x => x != null && x !== false), append() {}, addEventListener() {}, replaceChildren(...c) { this.kids = asDom(c); } }; made.push(n); return n; };
   const boxes = {};
-  for (const id of ['leftbar', 'toolbar', 'quiver', 'side', 'menuPop', 'main']) boxes[id] = { id, kids: [], classList: { contains: () => false, toggle() {}, add() {}, remove() {} }, append() {}, replaceChildren(...c) { this.kids = c.flat().filter(x => x != null && x !== false); } };
+  for (const id of ['leftbar', 'toolbar', 'quiver', 'side', 'menuPop', 'main']) boxes[id] = { id, kids: [], classList: { contains: () => false, toggle() {}, add() {}, remove() {} }, append() {}, replaceChildren(...c) { this.kids = asDom(c); } };
   const base = global.document;
   global.document = new Proxy(base, { get: (t, key) => key === 'getElementById' ? (id => boxes[id] || t.getElementById(id)) : t[key] });
   try {
@@ -74,16 +79,21 @@ test('screen-edge bars: left menu buttons (top-level groups), bottom tool bar (a
     SB.S.settings.variant = 'integrated';
     SB.S.canvases = [{ id: 'c1', name: 'one', kind: 'canvas', w: 800, h: 600 }];
     SB.UI.bars();
+    assert.deepStrictEqual(stray(boxes.leftbar.kids), [], 'left bar children are elements, not text');
+    assert.deepStrictEqual(stray(boxes.toolbar.kids), [], 'tool bar children are elements, not text');
     const left = boxes.leftbar.kids.filter(b => b.tag === 'button').map(label);
     assert.strictEqual(left[0], '메뉴');
     for (const g of ['그리기', '그림 도구', '캔버스 / 세그먼트', '뷰포트', '교환', '계산', '설정']) assert.ok(left.includes(g), g);
     assert.deepStrictEqual(boxes.toolbar.kids.map(label), ['그리기', '지우개', 'segObj 열기', '가상 세그먼트']);
     SB.S.canvases = [{ id: 'c1', name: 'one', kind: 'advas', w: 800, h: 600 }];
     SB.UI.bars();
+    assert.deepStrictEqual(stray(boxes.toolbar.kids), []);
     assert.deepStrictEqual(boxes.toolbar.kids.map(label), ['그리기', '지우개', 'advas 브러시', 'segObj 열기', '가상 세그먼트']);
     SB.S.settings.variant = 'dedicated'; // the menu is the side screen: no menu toggle on the bar
     SB.UI.bars();
+    assert.deepStrictEqual(stray(boxes.leftbar.kids), [], 'side-screen layout: no "null" left where the menu button would be');
     assert.ok(!boxes.leftbar.kids.filter(b => b.tag === 'button').map(label).includes('메뉴'));
+    assert.strictEqual(boxes.leftbar.kids.filter(b => b.tag === 'button').length, 7, 'one button per top-level group');
   } finally { SB.util.h = realH; global.document = base; }
 });
 
