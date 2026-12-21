@@ -11,6 +11,7 @@ async function start() {
   await new Promise(r => app.server.listen(0, '127.0.0.1', r));
   base = `http://127.0.0.1:${app.server.address().port}`;
   SB = require('./_dom.js').setup(base);
+  await SB.Net.post('/setup', { password: 'rootpw' }); // gas2's first run: the root password (signs root in)
   const hello = await SB.Net.get('/hello');
   SB.S.info = hello; SB.S.canvases = hello.canvases;
   await SB.App.openCanvas(hello.rootCanvas);

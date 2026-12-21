@@ -787,6 +787,7 @@
       { id: 'iInfo', label: `${i.name}`, icon: '🍱', kind: 'action', wide: true, value: () => location.origin + (i.id === 'root' ? '/' : '/' + i.id), run: () => toast(location.origin + (i.id === 'root' ? '/' : '/' + i.id)) },
       { id: 'iRename', label: _t('인스턴스 이름 바꾸기'), icon: '✎', kind: 'action', run: async () => { const v = await D.askText(_t('인스턴스 이름'), i.name); if (!v) return; await Net.post(`/instances/${i.id}`, { name: v.trim() }); S.info.instance.name = v.trim(); SB.UI.refresh(); } },
       { id: 'iPw', label: _t('비밀번호 설정/해제'), icon: '🔒', kind: 'action', run: F.passwordDialog },
+      { id: 'iGreet', label: _t('gas2 인사말'), icon: '💬', kind: 'action', value: () => i.greeting || '-', run: async () => { const v = await D.askText(_t('시작 화면(gas2)에 보일 인사말 (비우면 없음)'), i.greeting || ''); if (v == null) return; const r = await Net.post(`/instances/${i.id}`, { greeting: v }); S.info.instance.greeting = r.greeting; toast(r.greeting ? _t('인사말을 바꿨습니다') : _t('인사말을 지웠습니다')); } },
       { id: 'iNew', label: _t('새 인스턴스 열기'), icon: '＋', kind: 'action', run: () => root.open('/inst', '_blank') },
       { id: 'iTerm', label: _t('이 인스턴스 종료'), icon: '⏻', kind: 'action', when: () => i.id !== 'root', run: F.terminateSelf },
     ].filter(x => !x.when || x.when());
