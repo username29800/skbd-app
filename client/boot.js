@@ -87,7 +87,7 @@
     try {
       const r = await Net.get('/hello');
       if (!r.authed) { if (!S.pwChanging) await G.signInAgain(r); return; }
-      S.info = r; SB.UI.reset(); SB.UI.refresh();
+      S.info = r; if (SB.Features.sessionStale) SB.Features.sessionStale(); SB.UI.reset(); SB.UI.refresh();
     } catch (err) { if (err.status === 404) G.ended(_t('이 인스턴스는 종료되었습니다')); }
   };
   G.ended = function (msg) {

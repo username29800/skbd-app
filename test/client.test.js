@@ -182,6 +182,53 @@ test('segObj 만들기: a format and an optional file; without a file it starts 
   void S;
 });
 
+test('skbd-session: role build and assignment are button menus (tiles only, no forms)', async () => {
+  const S = SB.S, F = SB.Features, Net = SB.Net;
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const kids = async n => { for (let k = 0; k < 50; k++) { const it = n.items(); if (!(it[0] && /^불러오는/.test(it[0].label))) return it; await sleep(20); } throw new Error('still loading'); };
+  const pick = (list, id) => { const n = list.find(x => x.id === id); assert.ok(n, 'tile ' + id + ' in ' + list.map(x => x.id).join(' ')); return n; };
+  const press = async n => { const r = n.run(); if (r && r.then) await r; };
+  const child = (await Net.post('/instances', {})).id;
+  await Net.post('/session', { on: true }); S.info = await Net.get('/hello'); F.sessionStale();
+  const top = F.sessionMenu();
+  for (const n of top) assert.ok(['sub', 'param', 'change', 'action'].includes(n.kind), n.id + ' is a menu tile');
+  // role build
+  const bld = pick(top, 'ssBuild');
+  await press(pick(await kids(bld), 'bStart'));
+  let it = await kids(bld);
+  await press(pick(await kids(pick(it, 'bTags')), 'bt:writer'));
+  assert.strictEqual(pick(await kids(pick(await kids(bld), 'bTags')), 'bt:writer').cur(), true, 'the chosen tag is marked');
+  await press(pick(await kids(bld), 'bCommit'));
+  const over = pick(await kids(bld), 'bOver');
+  const addCaps = pick(await kids(over), 'bAddC');
+  await press(pick(await kids(addCaps), 'bo:add:caps:sys/segment'));
+  assert.ok(pick(await kids(addCaps), 'bo:add:caps:sys/segment').cur(), 'a toggled capability shows as on');
+  const remScope = pick(await kids(over), 'bRemS');
+  assert.ok((await kids(remScope)).some(x => x.id === 'bo:remove:scope:*'), 'scopes are tiles: * and every canvas');
+  it = await kids(bld);
+  const name = pick(it, 'bName'); assert.strictEqual(name.kind, 'param'); name.param.set('pen');
+  await press(pick(await kids(bld), 'bFinish'));
+  const tags = (await Net.get('/roles')).tags;
+  assert.ok(tags.root_pen, 'saved as root_pen'); assert.ok(tags.root_pen.caps.includes('sys/segment') && tags.root_pen.caps.includes('sync/write'));
+  assert.strictEqual(pick(await kids(bld), 'bStart').kind, 'change', 'after saving, a new build can start');
+  // assignment: instance tile, then role tile
+  const asg = pick(top, 'ssAssign');
+  const inst = pick(await kids(asg), 'as:' + child);
+  const roleTile = pick(await kids(inst), `asr:${child}:root_pen`);
+  assert.strictEqual(roleTile.kind, 'change', 'assigning asks for the second press');
+  await press(roleTile);
+  const after = (await Net.get('/instances')).instances.find(x => x.id === child);
+  assert.strictEqual(after.role, 'root_pen');
+  // the root's capability editing: instance tile, then one toggle tile per capability
+  await Net.post('/session', { on: false }); S.info = await Net.get('/hello'); F.sessionStale();
+  const caps = pick(F.adminMenu(), 'adCaps');
+  const one = pick(await kids(caps), 'ac:' + child);
+  const before = (await Net.get('/instances')).instances.find(x => x.id === child).caps;
+  const t = pick(one.items(), `acc:${child}:sys/canvas`); await press(t);
+  const now = (await Net.get('/instances')).instances.find(x => x.id === child).caps;
+  assert.strictEqual(now.includes('sys/canvas'), !before.includes('sys/canvas'), 'the tile toggles the capability');
+});
+
 test('.skbd encode / decode round trip of a canvas document', async () => {
   const X = SB.Exchange;
   const d = await X.canvasDoc();
