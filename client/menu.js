@@ -93,6 +93,7 @@
           chg('canvasSnippet', 'canvas to snippet', '✂', _t('모든 세그먼트를 임시로 합쳐 스니펫으로 저장합니다'), () => F().canvasToSnippet()),
           chg('canvasDel', 'remove canvas', '🗑', _t('현재 캔버스를 삭제합니다 (sys/destructive)'), () => F().removeCanvas()),
           act('explorer', _t('히스토리 탐색기'), '⏱', () => F().explorer()),
+          chg('srcGC', _t('세그먼트 원본 정리 (GC)'), '🧹', _t('어떤 참조도 남지 않은 세그먼트 원본을 서버에서 지웁니다'), () => F().sourceGC()),
         ]),
         sub('m-seg', _t('세그먼트'), '▣', [
           tool('select', 'select', '☝'), tool('selectAdd', 'select add', '☝＋'), act('unselect', 'unselect segment', '✕', () => App.unselect()),

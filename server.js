@@ -23,7 +23,7 @@ const { Instances, HttpError, CAPS, ROOT, VARIANTS } = require('./server/instanc
 const { SyncQueue, Finalizer } = require('./server/sync.js');
 
 const MAX_BODY = 96 * 1024 * 1024;
-const SEGMENT_OPS = new Set(['POS', 'RSZ', 'DUP', 'CAP', 'ORD']);
+const SEGMENT_OPS = new Set(['POS', 'RSZ', 'CAP', 'ORD']);
 const err = (s, m, c) => { throw new HttpError(s, m, c); };
 
 /* ---------------- event feed (long polling) ---------------- */
@@ -121,10 +121,10 @@ function createApp(o) {
   /* ---------------- commits ---------------- */
   /** checks what a commit may do with the caller's capabilities (ink = sync/write; segment edits = sys/segment) */
   function checkOps(who, c, ops) {
-    const fresh = new Set(), st = c.state();
+    const fresh = new Set(); // segments made by this same commit: ink (NEW, a copy of fresh ink, merges / cuts of it)
     for (const line of ops) {
       const e = H.parseLine(line);
-      const segOp = SEGMENT_OPS.has(e.op) || (e.op === 'DEL' && !fresh.has(e.seg)) ||
+      const segOp = SEGMENT_OPS.has(e.op) || (e.op === 'DEL' && !fresh.has(e.seg)) || (e.op === 'DUP' && !fresh.has(e.params[0])) ||
         ((e.op === 'MRG' || e.op === 'SUB') && e.params.some(p => !fresh.has(p)) && !(e.seg === 'default' || fresh.has(e.seg)));
       if (segOp) inst.need_(who, 'sys/segment', c.id);
       if (e.op === 'CSZ') inst.need_(who, 'sys/canvas', c.id);
@@ -140,7 +140,6 @@ function createApp(o) {
       }
       if (e.op === 'CAP' || e.op === 'DUP') fresh.add(e.seg);
     }
-    void st;
   }
   function commit(who, c, body) {
     const q = queue(c.id);
@@ -378,8 +377,8 @@ function createApp(o) {
       const parts = url.pathname.split('/').filter(Boolean);
       if (!parts.length || (parts.length === 1 && parts[0] === 'display')) return page(res);
       if (parts.length === 1 && parts[0] === 'inst') { // a new instance, then there
-        if (inst.settings.session) { const who = caller(req, Object.fromEntries(url.searchParams)); inst.need_(who, 'sys/destructive'); }
-        const i = inst.create({});
+        // session mode: the caller's own direct child (sys/destructive); normal mode: anyone may open a new instance
+        const i = inst.settings.session ? inst.createChild(caller(req, Object.fromEntries(url.searchParams)), {}) : inst.create({});
         feed.emit('instances', {});
         res.writeHead(302, { Location: '/' + i.id }); return res.end();
       }

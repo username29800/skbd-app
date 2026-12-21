@@ -75,6 +75,8 @@
     const r = await App.refreshCanvases(); await App.openCanvas(r.canvases[0].id);
   };
 
+  F.sourceGC = async function () { need('sys/segment', 'source GC'); const r = await Net.post(`/canvases/${S.cid}/gc`, {}); toast(_t('세그먼트 원본 {0}개를 정리했습니다', r.removed)); };
+
   /* ---------------- history explorer ---------------- */
   F.explorer = function (world) {
     world = world || 'main';
@@ -464,7 +466,16 @@
     };
     input.addEventListener('keydown', e => { if (e.key === 'Enter') run(); });
     const fn = ['sin(', 'cos(', 'tan(', 'asin(', 'ln(', 'log(', 'sqrt(', 'exp(', 'abs(', 'pi', 'e', '^', '!', 'ans'].map(s => h('button', { onclick: () => { input.value += s; input.focus(); } }, s));
-    D.openDialog(_t('공학 계산기'), h('div', { style: 'display:flex;flex-direction:column;gap:8px' }, h('div', { class: 'row' }, input, angle, h('button', { class: 'primary', onclick: run }, '=')), out, h('div', { class: 'row' }, fn), SB.dialog.keyboard6(input), hist));
+    const place = async () => { // the result as text on the canvas
+      run(); D.closeDialog();
+      const [p] = await pick(_t('결과를 놓을 위치를 찍으세요'), 1);
+      const text = `${input.value} = ${Calc.fmt(ans)}`, size = +st().text.size || 32, m = document.createElement('canvas').getContext('2d');
+      m.font = `${size}px system-ui, sans-serif`;
+      const c = document.createElement('canvas'); c.width = Math.ceil(m.measureText(text).width) + 4; c.height = Math.ceil(size * 1.3);
+      const g = c.getContext('2d'); g.font = m.font; g.textBaseline = 'top'; g.fillStyle = st().text.color; g.fillText(text, 2, 2);
+      App.newInk(R.rasterOf(c), Math.round(p[0]), Math.round(p[1]));
+    };
+    D.openDialog(_t('공학 계산기'), h('div', { style: 'display:flex;flex-direction:column;gap:8px' }, h('div', { class: 'row' }, input, angle, h('button', { class: 'primary', onclick: run }, '=')), out, h('div', { class: 'row' }, fn), SB.dialog.keyboard6(input), hist), [['닫기', null], [_t('캔버스에 놓기'), place, true]]);
   };
   F.graph = function () {
     const g = Object.assign({}, st().calc);
