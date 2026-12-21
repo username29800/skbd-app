@@ -389,12 +389,15 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
     if (Math.hypot(last[0] - out[out.length - 1][0], last[1] - out[out.length - 1][1]) > 0.01) out.push([last[0], last[1]]);
     return out;
   }
-  /** -> { x, y, w, h, weight: Float32Array } (weight 0..1 for every pixel of the stroke's box) */
-  function strokeWeights(pts, radius, step) {
+  /** -> { x, y, w, h, weight: Float32Array } (weight 0..1 for every pixel of the stroke's box); clip { x, y, w, h }:
+      the box kept inside it (the canvas), w / h 0 when the stroke is wholly outside */
+  function strokeWeights(pts, radius, step, clip) {
     const r = Math.max(0.5, +radius || 1), S = samplePath(pts, Math.max(0.5, step || r / 4));
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
     for (const p of S) { x0 = Math.min(x0, p[0]); y0 = Math.min(y0, p[1]); x1 = Math.max(x1, p[0]); y1 = Math.max(y1, p[1]); }
-    const X = Math.floor(x0 - r - 1), Y = Math.floor(y0 - r - 1), W = Math.ceil(x1 + r + 1) - X, Hh = Math.ceil(y1 + r + 1) - Y;
+    let X = Math.floor(x0 - r - 1), Y = Math.floor(y0 - r - 1), XE = Math.ceil(x1 + r + 1), YE = Math.ceil(y1 + r + 1);
+    if (clip) { X = Math.max(X, clip.x); Y = Math.max(Y, clip.y); XE = Math.min(XE, clip.x + clip.w); YE = Math.min(YE, clip.y + clip.h); }
+    const W = Math.max(0, XE - X), Hh = Math.max(0, YE - Y);
     const dist = new Float32Array(W * Hh).fill(Infinity);
     const segs = S.length === 1 ? [[S[0], S[0]]] : S.slice(1).map((p, i) => [S[i], p]);
     for (const [a, b] of segs) { // each sampled piece only touches the pixels within r of it
@@ -409,9 +412,11 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
     for (let k = 0; k < weight.length; k++) { const w = 1 - dist[k] / r; weight[k] = w > 0 ? w : 0; }
     return { x: X, y: Y, w: W, h: Hh, weight };
   }
-  /** mode 'soft' | 'soft-pastel'; rgb / bg: [r, g, b] -> { x, y, r } */
-  function softStroke(pts, radius, rgb, bg, mode, step) {
-    const f = strokeWeights(pts, radius, step), out = blank(f.w, f.h), D = out.data;
+  /** mode 'soft' | 'soft-pastel'; rgb / bg: [r, g, b] -> { x, y, r } (r null: nothing inside clip) */
+  function softStroke(pts, radius, rgb, bg, mode, step, clip) {
+    const f = strokeWeights(pts, radius, step, clip);
+    if (!f.w || !f.h) return { x: f.x, y: f.y, r: null };
+    const out = blank(f.w, f.h), D = out.data;
     for (let k = 0; k < f.weight.length; k++) {
       const w = f.weight[k]; if (!w) continue;
       const i = k * 4;
@@ -3054,7 +3059,7 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
     try {
       await App.sync();
       if (isRoot()) await SB.Net.post('/flip', { canvas: S.cid, viewport: S.vp });
-      S.geom = true; App.render();
+      S.geom = App.variant() === 'synced'; App.render(); // the segment geometry shows after a flip in the synced variant only
     } catch (e) { toast(_t('플립 실패: {0}', e.message)); }
   };
   /** long press on flip: commit (temp save), then end this pad */
@@ -3170,6 +3175,17 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
     g.lineWidth = rad / 3; g.strokeStyle = '#fff'; g.stroke();
     if (label) { g.fillStyle = color; g.font = `${rad * 2.2}px system-ui`; g.fillText(label, p[0] + rad * 1.4, p[1] - rad * 1.2); }
   }
+  /** the dashed boxes on the overlay -> [[geometry, 'sel' | 'obj' | 'geom', line width]]: the segObj picked in the
+      interactive mode, the selection (only when it was made visible) and, in the synced variant only, every segment's
+      geometry after a flip (until the next touch). Other variants never show the segment boundaries on a flip. */
+  App.markBoxes = function (st, mode) {
+    const boxes = [];
+    const os = App.objSelected && App.objSelected(), og = os && App.state(App.worldOf(os)).segs[os];
+    if (og) boxes.push([og, 'obj', 3]);
+    if (S.selVisible) for (const id of S.sel) { const w = App.worldOf(id); const gg = w && App.state(w).segs[id]; if (gg) boxes.push([gg, 'sel', id === S.sel[0] ? 2.5 : 1.5]); }
+    if (S.geom && mode === 'synced') { const sh = S.shown || st; for (const id of sh.order) boxes.push([sh.segs[id], 'geom', 1]); }
+    return boxes;
+  };
   function drawMarkers(g, v, st, mode) {
     const u = 1 / v.scale, point = css('--point') || '#1f7a6d', acc = css('--accent') || '#c2552d';
     App.setTransform(g);
@@ -3178,12 +3194,7 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
     S.contPts.forEach((p, i) => dot(g, p, point, 4 * u, String(i + 1)));
     S.shapePts.forEach((p, i) => dot(g, p, acc, 5 * u, String(i + 1)));
     if (S.pick) S.pick.pts.forEach((p, i) => dot(g, p, point, 5 * u, String(i + 1)));
-    // selection (only when it was made visible) and, in synced mode after a flip, every segment's geometry
-    const boxes = [];
-    const os = App.objSelected && App.objSelected(), og = os && App.state(App.worldOf(os)).segs[os];
-    if (og) boxes.push([og, acc, 3]);
-    if (S.selVisible) for (const id of S.sel) { const w = App.worldOf(id); const gg = w && App.state(w).segs[id]; if (gg) boxes.push([gg, acc, id === S.sel[0] ? 2.5 : 1.5]); }
-    if (S.geom && (mode === 'synced' || mode === 'integrated')) for (const id of (S.shown || st).order) { const gg = (S.shown || st).segs[id]; boxes.push([gg, point, 1]); }
+    const boxes = App.markBoxes(st, mode).map(([gg, kind, lw]) => [gg, kind === 'geom' ? point : acc, lw]);
     for (const [gg, color, lw] of boxes) { g.setLineDash([6 * u, 4 * u]); g.strokeStyle = color; g.lineWidth = lw * u; g.strokeRect(gg.x, gg.y, gg.w, gg.h); }
     g.setLineDash([]);
     if (S.vpDraft) { g.strokeStyle = point; g.lineWidth = 2 * u; g.strokeRect(S.vpDraft.x, S.vpDraft.y, S.vpDraft.w, S.vpDraft.h); }
@@ -3202,12 +3213,19 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
   Tools.CONTINUOUS = CONTINUOUS;
 
   /* ---------------- rasterising ---------------- */
+  /** the canvas's own area: what a stroke can show. A pen that wanders off the canvas (past its edge, over a bar, off
+      the screen: a zoomed-out large canvas turns a few screen pixels into many canvas pixels) would otherwise grow the
+      stroke's box, and the work of drawing it, for pixels nobody sees */
+  Tools.clipRect = function () { const st = S.doc && App.state(); return st ? { x: 0, y: 0, w: st.w, h: st.h } : null; };
   function box(polys, pad) {
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
     for (const pl of polys) for (const p of pl) { x0 = Math.min(x0, p[0]); y0 = Math.min(y0, p[1]); x1 = Math.max(x1, p[0]); y1 = Math.max(y1, p[1]); }
-    x0 = Math.floor(x0 - pad); y0 = Math.floor(y0 - pad);
-    return { x: x0, y: y0, w: Math.ceil(x1 + pad) - x0 + 1, h: Math.ceil(y1 + pad) - y0 + 1 };
+    x0 = Math.floor(x0 - pad); y0 = Math.floor(y0 - pad); x1 = Math.ceil(x1 + pad) + 1; y1 = Math.ceil(y1 + pad) + 1;
+    const c = Tools.clipRect();
+    if (c) { x0 = Math.max(x0, c.x); y0 = Math.max(y0, c.y); x1 = Math.min(x1, c.x + c.w); y1 = Math.min(y1, c.y + c.h); }
+    return { x: x0, y: y0, w: Math.max(0, x1 - x0), h: Math.max(0, y1 - y0) };
   }
+  const NONE = { r: null, x: 0, y: 0 }; // a stroke wholly off the canvas
   function surface(b) { const c = document.createElement('canvas'); c.width = Math.max(1, b.w); c.height = Math.max(1, b.h); const g = c.getContext('2d'); g.translate(-b.x, -b.y); g.lineCap = 'round'; g.lineJoin = 'round'; return { c, g }; }
   function path(g, pl, r) {
     g.beginPath();
@@ -3218,7 +3236,8 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
   /** di-radial (rIn > 0: a hollow brush) or mono-radial stroke -> { r, x, y } */
   Tools.strokeRaster = function (polys, rOut, rIn, color) {
     rOut = Math.max(0.5, +rOut || 1); rIn = Math.max(0, Math.min(+rIn || 0, rOut - 0.25));
-    const b = box(polys, rOut + 2), { c, g } = surface(b);
+    const b = box(polys, rOut + 2); if (!b.w || !b.h) return NONE;
+    const { c, g } = surface(b);
     g.strokeStyle = g.fillStyle = color || '#111';
     for (const pl of polys) path(g, pl, rOut);
     if (rIn > 0) { g.globalCompositeOperation = 'destination-out'; g.strokeStyle = g.fillStyle = '#000'; for (const pl of polys) path(g, pl, rIn); }
@@ -3244,8 +3263,9 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
     const R0 = Math.max(0.25, +a.r || 1), kind = a.kind || 'flat', col = hex(a.color) || [17, 17, 17], bg = hex(bgColor || '#ffffff') || [255, 255, 255];
     if (kind === 'flat') return Tools.strokeRaster([pts.map(p => [p[0], p[1]])], R0, 0, a.color);
     // soft / soft-pastel: one monolithic stroke, weighted by the distance to the sampled pen path
-    if (kind === 'soft' || kind === 'soft-pastel') return root.SBRaster.softStroke(pts, R0, col, bg, kind, Math.max(0.5, R0 / 4));
-    const b = box([pts], R0 + 2), { c, g } = surface(b);
+    if (kind === 'soft' || kind === 'soft-pastel') { const s = root.SBRaster.softStroke(pts, R0, col, bg, kind, Math.max(0.5, R0 / 4), Tools.clipRect()); return s.r ? s : NONE; }
+    const b = box([pts], R0 + 2); if (!b.w || !b.h) return NONE;
+    const { c, g } = surface(b);
     const dabs = pts.length === 1 ? [pts[0].concat([0])] : resample(pts, Math.max(0.5, R0 / 3));
     const colors = String(a.colors || '').split(/[,\s]+/).map(hex).filter(Boolean);
     let order = colors.map((_, i) => i), seg = -1;
@@ -3396,10 +3416,10 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
     if (App.variant() === 'local-cached') S.traces.push({ r: s.r, pts });
     try {
       if (s.tool === 'draw') { const r = Tools.strokeRaster([pts], st.brush.rOut, st.brush.rIn, st.brush.color); App.newInk(r.r, r.x, r.y); }
-      else if (s.tool === 'erase') { const r = Tools.strokeRaster([pts], st.eraser.rOut, st.eraser.rIn, '#000'); App.erase(r.r, r.x, r.y); App.changed(); }
+      else if (s.tool === 'erase') { const r = Tools.strokeRaster([pts], st.eraser.rOut, st.eraser.rIn, '#000'); if (r.r) App.erase(r.r, r.x, r.y); App.changed(); }
       else if (s.tool === 'modify') { // erase with one radius, then draw with another (erase >= draw)
         const rE = Math.max(st.modify.rErase, st.modify.rDraw);
-        const e = Tools.strokeRaster([pts], rE, 0, '#000'); App.erase(e.r, e.x, e.y);
+        const e = Tools.strokeRaster([pts], rE, 0, '#000'); if (e.r) App.erase(e.r, e.x, e.y);
         const d = Tools.strokeRaster([pts], st.modify.rDraw, 0, st.brush.color); App.newInk(d.r, d.x, d.y);
       } else if (s.tool === 'brush') { const r = Tools.advasRaster(s.pts, st.advas, App.background()); App.newInk(r.r, r.x, r.y); }
     } catch (e) { toast(e.message); }

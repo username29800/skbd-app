@@ -121,12 +121,15 @@
     if (Math.hypot(last[0] - out[out.length - 1][0], last[1] - out[out.length - 1][1]) > 0.01) out.push([last[0], last[1]]);
     return out;
   }
-  /** -> { x, y, w, h, weight: Float32Array } (weight 0..1 for every pixel of the stroke's box) */
-  function strokeWeights(pts, radius, step) {
+  /** -> { x, y, w, h, weight: Float32Array } (weight 0..1 for every pixel of the stroke's box); clip { x, y, w, h }:
+      the box kept inside it (the canvas), w / h 0 when the stroke is wholly outside */
+  function strokeWeights(pts, radius, step, clip) {
     const r = Math.max(0.5, +radius || 1), S = samplePath(pts, Math.max(0.5, step || r / 4));
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
     for (const p of S) { x0 = Math.min(x0, p[0]); y0 = Math.min(y0, p[1]); x1 = Math.max(x1, p[0]); y1 = Math.max(y1, p[1]); }
-    const X = Math.floor(x0 - r - 1), Y = Math.floor(y0 - r - 1), W = Math.ceil(x1 + r + 1) - X, Hh = Math.ceil(y1 + r + 1) - Y;
+    let X = Math.floor(x0 - r - 1), Y = Math.floor(y0 - r - 1), XE = Math.ceil(x1 + r + 1), YE = Math.ceil(y1 + r + 1);
+    if (clip) { X = Math.max(X, clip.x); Y = Math.max(Y, clip.y); XE = Math.min(XE, clip.x + clip.w); YE = Math.min(YE, clip.y + clip.h); }
+    const W = Math.max(0, XE - X), Hh = Math.max(0, YE - Y);
     const dist = new Float32Array(W * Hh).fill(Infinity);
     const segs = S.length === 1 ? [[S[0], S[0]]] : S.slice(1).map((p, i) => [S[i], p]);
     for (const [a, b] of segs) { // each sampled piece only touches the pixels within r of it
@@ -141,9 +144,11 @@
     for (let k = 0; k < weight.length; k++) { const w = 1 - dist[k] / r; weight[k] = w > 0 ? w : 0; }
     return { x: X, y: Y, w: W, h: Hh, weight };
   }
-  /** mode 'soft' | 'soft-pastel'; rgb / bg: [r, g, b] -> { x, y, r } */
-  function softStroke(pts, radius, rgb, bg, mode, step) {
-    const f = strokeWeights(pts, radius, step), out = blank(f.w, f.h), D = out.data;
+  /** mode 'soft' | 'soft-pastel'; rgb / bg: [r, g, b] -> { x, y, r } (r null: nothing inside clip) */
+  function softStroke(pts, radius, rgb, bg, mode, step, clip) {
+    const f = strokeWeights(pts, radius, step, clip);
+    if (!f.w || !f.h) return { x: f.x, y: f.y, r: null };
+    const out = blank(f.w, f.h), D = out.data;
     for (let k = 0; k < f.weight.length; k++) {
       const w = f.weight[k]; if (!w) continue;
       const i = k * 4;

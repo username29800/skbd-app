@@ -269,7 +269,7 @@
     try {
       await App.sync();
       if (isRoot()) await SB.Net.post('/flip', { canvas: S.cid, viewport: S.vp });
-      S.geom = true; App.render();
+      S.geom = App.variant() === 'synced'; App.render(); // the segment geometry shows after a flip in the synced variant only
     } catch (e) { toast(_t('플립 실패: {0}', e.message)); }
   };
   /** long press on flip: commit (temp save), then end this pad */
@@ -385,6 +385,17 @@
     g.lineWidth = rad / 3; g.strokeStyle = '#fff'; g.stroke();
     if (label) { g.fillStyle = color; g.font = `${rad * 2.2}px system-ui`; g.fillText(label, p[0] + rad * 1.4, p[1] - rad * 1.2); }
   }
+  /** the dashed boxes on the overlay -> [[geometry, 'sel' | 'obj' | 'geom', line width]]: the segObj picked in the
+      interactive mode, the selection (only when it was made visible) and, in the synced variant only, every segment's
+      geometry after a flip (until the next touch). Other variants never show the segment boundaries on a flip. */
+  App.markBoxes = function (st, mode) {
+    const boxes = [];
+    const os = App.objSelected && App.objSelected(), og = os && App.state(App.worldOf(os)).segs[os];
+    if (og) boxes.push([og, 'obj', 3]);
+    if (S.selVisible) for (const id of S.sel) { const w = App.worldOf(id); const gg = w && App.state(w).segs[id]; if (gg) boxes.push([gg, 'sel', id === S.sel[0] ? 2.5 : 1.5]); }
+    if (S.geom && mode === 'synced') { const sh = S.shown || st; for (const id of sh.order) boxes.push([sh.segs[id], 'geom', 1]); }
+    return boxes;
+  };
   function drawMarkers(g, v, st, mode) {
     const u = 1 / v.scale, point = css('--point') || '#1f7a6d', acc = css('--accent') || '#c2552d';
     App.setTransform(g);
@@ -393,12 +404,7 @@
     S.contPts.forEach((p, i) => dot(g, p, point, 4 * u, String(i + 1)));
     S.shapePts.forEach((p, i) => dot(g, p, acc, 5 * u, String(i + 1)));
     if (S.pick) S.pick.pts.forEach((p, i) => dot(g, p, point, 5 * u, String(i + 1)));
-    // selection (only when it was made visible) and, in synced mode after a flip, every segment's geometry
-    const boxes = [];
-    const os = App.objSelected && App.objSelected(), og = os && App.state(App.worldOf(os)).segs[os];
-    if (og) boxes.push([og, acc, 3]);
-    if (S.selVisible) for (const id of S.sel) { const w = App.worldOf(id); const gg = w && App.state(w).segs[id]; if (gg) boxes.push([gg, acc, id === S.sel[0] ? 2.5 : 1.5]); }
-    if (S.geom && (mode === 'synced' || mode === 'integrated')) for (const id of (S.shown || st).order) { const gg = (S.shown || st).segs[id]; boxes.push([gg, point, 1]); }
+    const boxes = App.markBoxes(st, mode).map(([gg, kind, lw]) => [gg, kind === 'geom' ? point : acc, lw]);
     for (const [gg, color, lw] of boxes) { g.setLineDash([6 * u, 4 * u]); g.strokeStyle = color; g.lineWidth = lw * u; g.strokeRect(gg.x, gg.y, gg.w, gg.h); }
     g.setLineDash([]);
     if (S.vpDraft) { g.strokeStyle = point; g.lineWidth = 2 * u; g.strokeRect(S.vpDraft.x, S.vpDraft.y, S.vpDraft.w, S.vpDraft.h); }

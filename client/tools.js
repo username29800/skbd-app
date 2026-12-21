@@ -8,12 +8,19 @@
   Tools.CONTINUOUS = CONTINUOUS;
 
   /* ---------------- rasterising ---------------- */
+  /** the canvas's own area: what a stroke can show. A pen that wanders off the canvas (past its edge, over a bar, off
+      the screen: a zoomed-out large canvas turns a few screen pixels into many canvas pixels) would otherwise grow the
+      stroke's box, and the work of drawing it, for pixels nobody sees */
+  Tools.clipRect = function () { const st = S.doc && App.state(); return st ? { x: 0, y: 0, w: st.w, h: st.h } : null; };
   function box(polys, pad) {
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
     for (const pl of polys) for (const p of pl) { x0 = Math.min(x0, p[0]); y0 = Math.min(y0, p[1]); x1 = Math.max(x1, p[0]); y1 = Math.max(y1, p[1]); }
-    x0 = Math.floor(x0 - pad); y0 = Math.floor(y0 - pad);
-    return { x: x0, y: y0, w: Math.ceil(x1 + pad) - x0 + 1, h: Math.ceil(y1 + pad) - y0 + 1 };
+    x0 = Math.floor(x0 - pad); y0 = Math.floor(y0 - pad); x1 = Math.ceil(x1 + pad) + 1; y1 = Math.ceil(y1 + pad) + 1;
+    const c = Tools.clipRect();
+    if (c) { x0 = Math.max(x0, c.x); y0 = Math.max(y0, c.y); x1 = Math.min(x1, c.x + c.w); y1 = Math.min(y1, c.y + c.h); }
+    return { x: x0, y: y0, w: Math.max(0, x1 - x0), h: Math.max(0, y1 - y0) };
   }
+  const NONE = { r: null, x: 0, y: 0 }; // a stroke wholly off the canvas
   function surface(b) { const c = document.createElement('canvas'); c.width = Math.max(1, b.w); c.height = Math.max(1, b.h); const g = c.getContext('2d'); g.translate(-b.x, -b.y); g.lineCap = 'round'; g.lineJoin = 'round'; return { c, g }; }
   function path(g, pl, r) {
     g.beginPath();
@@ -24,7 +31,8 @@
   /** di-radial (rIn > 0: a hollow brush) or mono-radial stroke -> { r, x, y } */
   Tools.strokeRaster = function (polys, rOut, rIn, color) {
     rOut = Math.max(0.5, +rOut || 1); rIn = Math.max(0, Math.min(+rIn || 0, rOut - 0.25));
-    const b = box(polys, rOut + 2), { c, g } = surface(b);
+    const b = box(polys, rOut + 2); if (!b.w || !b.h) return NONE;
+    const { c, g } = surface(b);
     g.strokeStyle = g.fillStyle = color || '#111';
     for (const pl of polys) path(g, pl, rOut);
     if (rIn > 0) { g.globalCompositeOperation = 'destination-out'; g.strokeStyle = g.fillStyle = '#000'; for (const pl of polys) path(g, pl, rIn); }
@@ -50,8 +58,9 @@
     const R0 = Math.max(0.25, +a.r || 1), kind = a.kind || 'flat', col = hex(a.color) || [17, 17, 17], bg = hex(bgColor || '#ffffff') || [255, 255, 255];
     if (kind === 'flat') return Tools.strokeRaster([pts.map(p => [p[0], p[1]])], R0, 0, a.color);
     // soft / soft-pastel: one monolithic stroke, weighted by the distance to the sampled pen path
-    if (kind === 'soft' || kind === 'soft-pastel') return root.SBRaster.softStroke(pts, R0, col, bg, kind, Math.max(0.5, R0 / 4));
-    const b = box([pts], R0 + 2), { c, g } = surface(b);
+    if (kind === 'soft' || kind === 'soft-pastel') { const s = root.SBRaster.softStroke(pts, R0, col, bg, kind, Math.max(0.5, R0 / 4), Tools.clipRect()); return s.r ? s : NONE; }
+    const b = box([pts], R0 + 2); if (!b.w || !b.h) return NONE;
+    const { c, g } = surface(b);
     const dabs = pts.length === 1 ? [pts[0].concat([0])] : resample(pts, Math.max(0.5, R0 / 3));
     const colors = String(a.colors || '').split(/[,\s]+/).map(hex).filter(Boolean);
     let order = colors.map((_, i) => i), seg = -1;
@@ -202,10 +211,10 @@
     if (App.variant() === 'local-cached') S.traces.push({ r: s.r, pts });
     try {
       if (s.tool === 'draw') { const r = Tools.strokeRaster([pts], st.brush.rOut, st.brush.rIn, st.brush.color); App.newInk(r.r, r.x, r.y); }
-      else if (s.tool === 'erase') { const r = Tools.strokeRaster([pts], st.eraser.rOut, st.eraser.rIn, '#000'); App.erase(r.r, r.x, r.y); App.changed(); }
+      else if (s.tool === 'erase') { const r = Tools.strokeRaster([pts], st.eraser.rOut, st.eraser.rIn, '#000'); if (r.r) App.erase(r.r, r.x, r.y); App.changed(); }
       else if (s.tool === 'modify') { // erase with one radius, then draw with another (erase >= draw)
         const rE = Math.max(st.modify.rErase, st.modify.rDraw);
-        const e = Tools.strokeRaster([pts], rE, 0, '#000'); App.erase(e.r, e.x, e.y);
+        const e = Tools.strokeRaster([pts], rE, 0, '#000'); if (e.r) App.erase(e.r, e.x, e.y);
         const d = Tools.strokeRaster([pts], st.modify.rDraw, 0, st.brush.color); App.newInk(d.r, d.x, d.y);
       } else if (s.tool === 'brush') { const r = Tools.advasRaster(s.pts, st.advas, App.background()); App.newInk(r.r, r.x, r.y); }
     } catch (e) { toast(e.message); }

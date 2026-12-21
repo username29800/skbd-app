@@ -229,6 +229,33 @@ test('skbd-session: role build and assignment are button menus (tiles only, no f
   assert.strictEqual(now.includes('sys/canvas'), !before.includes('sys/canvas'), 'the tile toggles the capability');
 });
 
+test('a flip shows every segment boundary in the synced variant only', async () => {
+  const S = SB.S, App = SB.App;
+  const a = ink(40, 40), b = ink(400, 300); App.newInk(a.r, a.x, a.y); App.newInk(b.r, b.x, b.y);
+  await App.commit(true);
+  const geom = () => App.markBoxes(App.state(), App.variant()).filter(x => x[1] === 'geom').length;
+  for (const v of ['integrated', 'local-cached', 'dedicated']) {
+    S.settings.variant = v; await App.flip();
+    assert.strictEqual(geom(), 0, v + ': no boundaries on a flip');
+  }
+  S.settings.variant = 'synced'; await App.flip();
+  assert.strictEqual(geom(), Object.keys(App.state().segs).length, 'synced: every segment, as the spec says');
+  S.geom = false; assert.strictEqual(geom(), 0, 'until the next touch');
+  S.settings.variant = 'integrated';
+});
+
+test('strokes are kept inside the canvas: a pen off the edge does not grow the work (advas soft, pen, eraser)', async () => {
+  const S = SB.S, App = SB.App, Tools = SB.Tools, st = App.state();
+  const off = [[st.w - 20, 30, 0], [st.w + 20000, 30, 400], [st.w + 20000, st.h + 20000, 800]]; // runs far past the right and bottom edges
+  const t0 = Date.now();
+  const soft = Tools.advasRaster(off, Object.assign({}, S.settings.advas, { kind: 'soft', r: 24 }), '#ffffff');
+  assert.ok(Date.now() - t0 < 1500, 'quick: ' + (Date.now() - t0) + ' ms');
+  assert.ok(soft.r && soft.x + soft.r.w <= st.w && soft.y + soft.r.h <= st.h, 'clipped to the canvas');
+  const outside = Tools.advasRaster([[-500, -500, 0], [-400, -450, 100]], Object.assign({}, S.settings.advas, { kind: 'soft', r: 8 }), '#ffffff');
+  assert.strictEqual(outside.r, null, 'wholly off the canvas: nothing');
+  assert.strictEqual(App.newInk(outside.r, outside.x, outside.y), null);
+});
+
 test('.skbd encode / decode round trip of a canvas document', async () => {
   const X = SB.Exchange;
   const d = await X.canvasDoc();

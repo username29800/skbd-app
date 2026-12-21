@@ -23,8 +23,12 @@ const find = (pred) => greeter().all().find(pred);
 const form = () => find(e => e.tagName === 'FORM');
 const pwBox = () => find(e => e.tagName === 'INPUT' && e.type === 'password');
 const button = text => find(e => e.tagName === 'BUTTON' && e.textContent === text);
-const settle = () => new Promise(r => setTimeout(r, 60));
-async function signIn(pw) { pwBox().value = pw; form().dispatch('submit', {}); await settle(); }
+const settle = () => new Promise(r => setTimeout(r, 30));
+// the login is scrypt on the server: wait until the greeter shows an answer (an error, or it closed) or 3 s pass
+async function signIn(pw) {
+  pwBox().value = pw; form().dispatch('submit', {});
+  for (let i = 0; i < 100; i++) { await settle(); const e = find(x => x.className === 'err'); if (greeter().classList.contains('hidden') || (e && e.textContent)) return; }
+}
 
 test('a password instance shows the password form, even while this browser is still signed in', async () => {
   await start();
