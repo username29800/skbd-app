@@ -360,6 +360,61 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
     }
     return { x: X, y: Y, r };
   }
+  /* advas monolithic soft strokes: the pen path is sampled every `step` px; every pixel inside the stroke gets a weight
+     from its distance to that sampled path (1 on the path, 0 at the radius), and the whole stroke is filled once (no dabs
+     piling up). soft: colour fades toward the canvas background and alpha fades too; soft-pastel: colour fades, alpha stays. */
+  function samplePath(pts, step) {
+    const out = [[pts[0][0], pts[0][1]]]; let carry = 0;
+    for (let i = 1; i < pts.length; i++) {
+      const a = pts[i - 1], b = pts[i], d = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      if (!d) continue;
+      let t = step - carry;
+      while (t <= d) { out.push([a[0] + (b[0] - a[0]) * t / d, a[1] + (b[1] - a[1]) * t / d]); t += step; }
+      carry = (carry + d) % step;
+    }
+    const last = pts[pts.length - 1];
+    if (Math.hypot(last[0] - out[out.length - 1][0], last[1] - out[out.length - 1][1]) > 0.01) out.push([last[0], last[1]]);
+    return out;
+  }
+  /** -> { x, y, w, h, weight: Float32Array } (weight 0..1 for every pixel of the stroke's box) */
+  function strokeWeights(pts, radius, step) {
+    const r = Math.max(0.5, +radius || 1), S = samplePath(pts, Math.max(0.5, step || r / 4));
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const p of S) { x0 = Math.min(x0, p[0]); y0 = Math.min(y0, p[1]); x1 = Math.max(x1, p[0]); y1 = Math.max(y1, p[1]); }
+    const X = Math.floor(x0 - r - 1), Y = Math.floor(y0 - r - 1), W = Math.ceil(x1 + r + 1) - X, Hh = Math.ceil(y1 + r + 1) - Y;
+    const dist = new Float32Array(W * Hh).fill(Infinity);
+    const segs = S.length === 1 ? [[S[0], S[0]]] : S.slice(1).map((p, i) => [S[i], p]);
+    for (const [a, b] of segs) { // each sampled piece only touches the pixels within r of it
+      const bx0 = Math.max(0, Math.floor(Math.min(a[0], b[0]) - r - 1 - X)), bx1 = Math.min(W - 1, Math.ceil(Math.max(a[0], b[0]) + r + 1 - X));
+      const by0 = Math.max(0, Math.floor(Math.min(a[1], b[1]) - r - 1 - Y)), by1 = Math.min(Hh - 1, Math.ceil(Math.max(a[1], b[1]) + r + 1 - Y));
+      for (let y = by0; y <= by1; y++) for (let x = bx0; x <= bx1; x++) {
+        const d = segDist(X + x + 0.5, Y + y + 0.5, a[0], a[1], b[0], b[1]), k = y * W + x;
+        if (d < dist[k]) dist[k] = d;
+      }
+    }
+    const weight = new Float32Array(W * Hh);
+    for (let k = 0; k < weight.length; k++) { const w = 1 - dist[k] / r; weight[k] = w > 0 ? w : 0; }
+    return { x: X, y: Y, w: W, h: Hh, weight };
+  }
+  /** mode 'soft' | 'soft-pastel'; rgb / bg: [r, g, b] -> { x, y, r } */
+  function softStroke(pts, radius, rgb, bg, mode, step) {
+    const f = strokeWeights(pts, radius, step), out = blank(f.w, f.h), D = out.data;
+    for (let k = 0; k < f.weight.length; k++) {
+      const w = f.weight[k]; if (!w) continue;
+      const i = k * 4;
+      D[i] = Math.round(bg[0] + (rgb[0] - bg[0]) * w); D[i + 1] = Math.round(bg[1] + (rgb[1] - bg[1]) * w); D[i + 2] = Math.round(bg[2] + (rgb[2] - bg[2]) * w);
+      D[i + 3] = mode === 'soft' ? Math.round(255 * w) : 255;
+    }
+    return { x: f.x, y: f.y, r: out };
+  }
+  /* scribe (fountain pen): the radius grows with the time the pen is down (log of time) and shrinks with the distance
+     moved (a rational function: 1 / decrease = (d + D) / (R d)); kGrow / kShrink set how fast. 0 <= radius <= R. */
+  function scribeRadius(R, tMs, dist, kGrow, kShrink) {
+    const kg = Math.max(0.01, +kGrow || 1), ks = Math.max(0.01, +kShrink || 1);
+    const grow = Math.min(R, R * Math.log(1 + kg * Math.max(0, tMs) / 60) / Math.log(1 + 10));
+    const D = 400 / ks, shrink = R * dist / (dist + D);
+    return Math.max(0, Math.min(R, grow - shrink));
+  }
   function compose(state, getRaster, bg) {
     const out = bg ? filled(state.w, state.h, bg) : blank(state.w, state.h);
     for (const id of state.order) {
@@ -397,7 +452,7 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
     let o = 8; for (const c of chunks) { out.set(c, o); o += c.length; }
     return out;
   }
-  return { blank, resize, over, merge, subtract, capture, filled, isEmpty, strokeRaster, compose, encodePNG, crc32 };
+  return { blank, resize, over, merge, subtract, capture, filled, isEmpty, strokeRaster, samplePath, strokeWeights, softStroke, scribeRadius, compose, encodePNG, crc32 };
 });
 
 </script>
@@ -2665,7 +2720,7 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
     brush: { rOut: 3, rIn: 0, color: '#1b1b1b' }, eraser: { rOut: 14, rIn: 0 }, modify: { rErase: 10, rDraw: 3 }, lineR: 3,
     autoClearLines: true, dyn: { enabled: true, defaultOn: true, small: 48 }, selectAddShown: false, virtualMode: false,
     angle: 60, angleUnit: 'deg', text: { size: 32, color: '#1b1b1b' },
-    advas: { kind: 'flat', r: 6, color: '#1b1b1b', colors: '#e03131,#f08c00,#2f9e44,#1971c2,#7048e8', slope: 1, shuffle: false, rFn: 'r', pick: 'median' },
+    advas: { kind: 'flat', r: 6, color: '#1b1b1b', colors: '#e03131,#f08c00,#2f9e44,#1971c2,#7048e8', slope: 1, shuffle: false, rFn: 'r', pick: 'median', scribeGrow: 1, scribeShrink: 1 },
     calc: { expr: 'sin(x)', xr: [-10, 10], integ: false, ab: [0, 3.14159], w: 480, h: 320, angle: 'rad' },
     autovp: { anchor: 'tl', kx: 2, ky: 2 }, vpStep: 40, quiverLast: {}, segObjLimit: 0,
   };
@@ -3094,6 +3149,8 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
   Tools.advasRaster = function (pts, a, bgColor) {
     const R0 = Math.max(0.25, +a.r || 1), kind = a.kind || 'flat', col = hex(a.color) || [17, 17, 17], bg = hex(bgColor || '#ffffff') || [255, 255, 255];
     if (kind === 'flat') return Tools.strokeRaster([pts.map(p => [p[0], p[1]])], R0, 0, a.color);
+    // soft / soft-pastel: one monolithic stroke, weighted by the distance to the sampled pen path
+    if (kind === 'soft' || kind === 'soft-pastel') return root.SBRaster.softStroke(pts, R0, col, bg, kind, Math.max(0.5, R0 / 4));
     const b = box([pts], R0 + 2), { c, g } = surface(b);
     const dabs = pts.length === 1 ? [pts[0].concat([0])] : resample(pts, Math.max(0.5, R0 / 3));
     const colors = String(a.colors || '').split(/[,\s]+/).map(hex).filter(Boolean);
@@ -3114,17 +3171,13 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
       let r = R0;
       if (kind === 'scribe') { // fountain pen: grows with the time the pen is down (log), shrinks with the distance moved (rational)
         moved = d;
-        const grow = R0 * Math.log(1 + (t || 0) / 60) / Math.log(1 + 600 / 60);
-        const shrink = R0 * moved / (moved + 400);
-        r = Math.max(0, Math.min(R0, grow - shrink));
+        r = root.SBRaster.scribeRadius(R0, t || 0, moved, a.scribeGrow, a.scribeShrink);
         if (r <= 0.05) continue;
         g.fillStyle = rgba(col, 1); g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill(); continue;
       }
       if (kind === 'scratch') { g.fillStyle = rgba(scratchColor(d), 1); g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill(); continue; }
       const grad = g.createRadialGradient(x, y, 0, x, y, r);
-      if (kind === 'soft') { grad.addColorStop(0, rgba(col, 1)); grad.addColorStop(1, rgba(bg, 0)); }
-      else if (kind === 'soft-pastel') { grad.addColorStop(0, rgba(col, 1)); grad.addColorStop(1, rgba(bg, 1)); }
-      else { grad.addColorStop(0, rgba(col, 1)); grad.addColorStop(1, rgba(col, 0)); } // soft-alpha
+      grad.addColorStop(0, rgba(col, 1)); grad.addColorStop(1, rgba(col, 0)); // soft-alpha (dabs along the stroke)
       g.fillStyle = grad; g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill();
     }
     return { r: R.rasterOf(c), x: b.x, y: b.y };
@@ -3331,6 +3384,8 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
           textp('a-colors', _t('scratch 색 목록'), '🌈', () => st().advas.colors, v => { st().advas.colors = v; }),
           num('a-slope', _t('그라데이션 기울기'), '⟋', () => st().advas.slope, v => { st().advas.slope = v; }, { step: 0.1, min: 0.05, max: 20 }),
           bool('a-shuffle', _t('색 순서 셔플'), '🔀', () => st().advas.shuffle, v => { st().advas.shuffle = v; }),
+          num('a-sgrow', _t('scribe 굵어지는 속도'), '↗', () => st().advas.scribeGrow == null ? 1 : st().advas.scribeGrow, v => { st().advas.scribeGrow = v; }, { step: 0.1, min: 0.1, max: 20 }),
+          num('a-sshrink', _t('scribe 가늘어지는 속도'), '↘', () => st().advas.scribeShrink == null ? 1 : st().advas.scribeShrink, v => { st().advas.scribeShrink = v; }, { step: 0.1, min: 0.1, max: 20 }),
         ] : [act('a-none', _t('advas 캔버스에서만 쓸 수 있습니다'), 'ⓘ', () => toast(_t('캔버스 메뉴에서 advas로 전환하거나 advas 캔버스를 만드세요')), { wide: true })]),
       ]),
       sub('m-tools', _t('그림 도구'), '📐', [

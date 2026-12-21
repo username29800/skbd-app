@@ -89,4 +89,29 @@ test('background colour: advas canvases keep theirs, every other canvas is white
   for (const bad of ['', 'url(x)', '#12', 'red;x', 'expression(1)']) assert.ok(!H.COLOR_RE.test(bad), bad);
 });
 
+test('advas soft / soft-pastel: one monolithic stroke weighted by the distance to the sampled path', () => {
+  const pts = [[10, 10], [60, 10], [60, 40]];
+  const f = R.strokeWeights(pts, 8, 2);
+  const at = (x, y) => f.weight[(y - f.y) * f.w + (x - f.x)];
+  assert.ok(at(30, 10) > 0.9); assert.ok(at(30, 14) > 0.4 && at(30, 14) < 0.6); assert.strictEqual(at(30, 19), 0);
+  assert.ok(Math.abs(at(30, 14) - at(60, 25 - 0) + at(60, 25) - at(64, 25)) < 0.15); // the same falloff all along the stroke
+  const soft = R.softStroke(pts, 8, [255, 0, 0], [255, 255, 255], 'soft', 2), pastel = R.softStroke(pts, 8, [255, 0, 0], [255, 255, 255], 'soft-pastel', 2);
+  const px = (s, x, y) => Array.from(s.r.data.slice(((y - s.y) * s.r.w + (x - s.x)) * 4, ((y - s.y) * s.r.w + (x - s.x)) * 4 + 4));
+  const edge = px(soft, 30, 15), mid = px(soft, 30, 10);
+  assert.ok(mid[3] > 230 && mid[1] < 30);           // the path: full colour, opaque
+  assert.ok(edge[3] < 120 && edge[1] > 120);         // toward the edge: paler (toward the white background) and more transparent
+  assert.strictEqual(px(pastel, 30, 15)[3], 255);    // soft-pastel keeps alpha
+  assert.ok(px(pastel, 30, 15)[1] > 120);
+  // a stroke that crosses itself is not darker where it crosses (no dabs piling up)
+  const x = R.softStroke([[0, 20], [40, 20], [20, 0], [20, 40]], 6, [0, 0, 255], [255, 255, 255], 'soft', 1);
+  assert.ok(px(x, 20, 20)[3] <= 255 && px(x, 20, 20)[3] >= px(x, 10, 20)[3] - 5);
+});
+
+test('scribe radius: grows with time (log), shrinks with distance (rational), coefficients set the speed', () => {
+  const r = (t, d, g, s) => R.scribeRadius(10, t, d, g, s);
+  assert.strictEqual(r(0, 0), 0); assert.ok(r(100, 0) < r(300, 0)); assert.strictEqual(r(60000, 0), 10);
+  assert.ok(r(600, 200) < r(600, 0)); assert.ok(r(200, 0, 3) > r(200, 0, 1)); assert.ok(r(600, 200, 1, 3) < r(600, 200, 1, 1));
+  assert.ok(r(600, 1e9) < 0.001);
+});
+
 run(__filename);

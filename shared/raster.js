@@ -105,6 +105,61 @@
     }
     return { x: X, y: Y, r };
   }
+  /* advas monolithic soft strokes: the pen path is sampled every `step` px; every pixel inside the stroke gets a weight
+     from its distance to that sampled path (1 on the path, 0 at the radius), and the whole stroke is filled once (no dabs
+     piling up). soft: colour fades toward the canvas background and alpha fades too; soft-pastel: colour fades, alpha stays. */
+  function samplePath(pts, step) {
+    const out = [[pts[0][0], pts[0][1]]]; let carry = 0;
+    for (let i = 1; i < pts.length; i++) {
+      const a = pts[i - 1], b = pts[i], d = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      if (!d) continue;
+      let t = step - carry;
+      while (t <= d) { out.push([a[0] + (b[0] - a[0]) * t / d, a[1] + (b[1] - a[1]) * t / d]); t += step; }
+      carry = (carry + d) % step;
+    }
+    const last = pts[pts.length - 1];
+    if (Math.hypot(last[0] - out[out.length - 1][0], last[1] - out[out.length - 1][1]) > 0.01) out.push([last[0], last[1]]);
+    return out;
+  }
+  /** -> { x, y, w, h, weight: Float32Array } (weight 0..1 for every pixel of the stroke's box) */
+  function strokeWeights(pts, radius, step) {
+    const r = Math.max(0.5, +radius || 1), S = samplePath(pts, Math.max(0.5, step || r / 4));
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const p of S) { x0 = Math.min(x0, p[0]); y0 = Math.min(y0, p[1]); x1 = Math.max(x1, p[0]); y1 = Math.max(y1, p[1]); }
+    const X = Math.floor(x0 - r - 1), Y = Math.floor(y0 - r - 1), W = Math.ceil(x1 + r + 1) - X, Hh = Math.ceil(y1 + r + 1) - Y;
+    const dist = new Float32Array(W * Hh).fill(Infinity);
+    const segs = S.length === 1 ? [[S[0], S[0]]] : S.slice(1).map((p, i) => [S[i], p]);
+    for (const [a, b] of segs) { // each sampled piece only touches the pixels within r of it
+      const bx0 = Math.max(0, Math.floor(Math.min(a[0], b[0]) - r - 1 - X)), bx1 = Math.min(W - 1, Math.ceil(Math.max(a[0], b[0]) + r + 1 - X));
+      const by0 = Math.max(0, Math.floor(Math.min(a[1], b[1]) - r - 1 - Y)), by1 = Math.min(Hh - 1, Math.ceil(Math.max(a[1], b[1]) + r + 1 - Y));
+      for (let y = by0; y <= by1; y++) for (let x = bx0; x <= bx1; x++) {
+        const d = segDist(X + x + 0.5, Y + y + 0.5, a[0], a[1], b[0], b[1]), k = y * W + x;
+        if (d < dist[k]) dist[k] = d;
+      }
+    }
+    const weight = new Float32Array(W * Hh);
+    for (let k = 0; k < weight.length; k++) { const w = 1 - dist[k] / r; weight[k] = w > 0 ? w : 0; }
+    return { x: X, y: Y, w: W, h: Hh, weight };
+  }
+  /** mode 'soft' | 'soft-pastel'; rgb / bg: [r, g, b] -> { x, y, r } */
+  function softStroke(pts, radius, rgb, bg, mode, step) {
+    const f = strokeWeights(pts, radius, step), out = blank(f.w, f.h), D = out.data;
+    for (let k = 0; k < f.weight.length; k++) {
+      const w = f.weight[k]; if (!w) continue;
+      const i = k * 4;
+      D[i] = Math.round(bg[0] + (rgb[0] - bg[0]) * w); D[i + 1] = Math.round(bg[1] + (rgb[1] - bg[1]) * w); D[i + 2] = Math.round(bg[2] + (rgb[2] - bg[2]) * w);
+      D[i + 3] = mode === 'soft' ? Math.round(255 * w) : 255;
+    }
+    return { x: f.x, y: f.y, r: out };
+  }
+  /* scribe (fountain pen): the radius grows with the time the pen is down (log of time) and shrinks with the distance
+     moved (a rational function: 1 / decrease = (d + D) / (R d)); kGrow / kShrink set how fast. 0 <= radius <= R. */
+  function scribeRadius(R, tMs, dist, kGrow, kShrink) {
+    const kg = Math.max(0.01, +kGrow || 1), ks = Math.max(0.01, +kShrink || 1);
+    const grow = Math.min(R, R * Math.log(1 + kg * Math.max(0, tMs) / 60) / Math.log(1 + 10));
+    const D = 400 / ks, shrink = R * dist / (dist + D);
+    return Math.max(0, Math.min(R, grow - shrink));
+  }
   function compose(state, getRaster, bg) {
     const out = bg ? filled(state.w, state.h, bg) : blank(state.w, state.h);
     for (const id of state.order) {
@@ -142,5 +197,5 @@
     let o = 8; for (const c of chunks) { out.set(c, o); o += c.length; }
     return out;
   }
-  return { blank, resize, over, merge, subtract, capture, filled, isEmpty, strokeRaster, compose, encodePNG, crc32 };
+  return { blank, resize, over, merge, subtract, capture, filled, isEmpty, strokeRaster, samplePath, strokeWeights, softStroke, scribeRadius, compose, encodePNG, crc32 };
 });
