@@ -183,7 +183,7 @@
     const out = [];
     for (const w of ['main', 'virtual']) {
       const s = SB.App.state(w); if (!s) continue;
-      for (const id of s.order) { const g = s.segs[id]; if (g.k !== 'o') continue; const src = SB.Render.sources.get(g.src); if (src && /^text\/|xml|json/.test(src.mime)) out.push({ id, name: src.name }); }
+      for (const id of s.order) { const g = s.segs[id]; if (g.k !== 'o') continue; const src = SB.Render.sources.get(g.src); if (src && ['text', 'markdown'].includes(SB.Features.previewKind(src.mime, src.name))) out.push({ id, name: src.name }); }
     }
     return out;
   }

@@ -583,7 +583,7 @@
   async function vobjOpen(ref, name, mime) {
     const r = await Net.api('GET', `/canvases/${ref.canvas}/vobj/${ref.id}`, undefined, { raw: true });
     const blob = await r.blob();
-    viewer(name + ' (' + _t('가상 segObj') + ')', previewOf(new Uint8Array(await blob.arrayBuffer()), mime, name), [
+    viewer(name + ' (' + _t('가상 segObj') + ')', previewOf(new Uint8Array(await blob.arrayBuffer()), blob.type && blob.type !== 'application/octet-stream' ? blob.type : mime, name), [
       h('button', { onclick: () => download(name, blob) }, _t('내려받기 (외부 앱으로 열기)')),
       h('button', { onclick: async () => { const f = await fileInput(''); if (!f) return; await Net.api('POST', `/canvases/${ref.canvas}/vobj?id=${ref.id}&name=${encodeURIComponent(f.name)}&mime=${encodeURIComponent(f.type || guessMime(f.name))}`, f); toast(_t('파일을 교체했습니다')); } }, _t('파일 교체')),
     ]);
@@ -593,14 +593,30 @@
     v.replaceChildren(h('div', { class: 'bar' }, h('b', null, title), buttons || [], h('button', { onclick: () => { v.classList.add('hidden'); v.replaceChildren(); } }, _t('닫기'))), h('div', { class: 'body' }, body));
     v.classList.remove('hidden');
   }
+  /* segObj previews: images and documents (text, markdown, pdf) are previewed; XML documents (and the markup kinds that
+     are XML or behave like it: html, xhtml, svg, xsl, rss, atom) are only downloaded, for security; audio and video play. */
+  const XML_EXT = /\.(xml|html?|xhtml|svg|xsl|xslt|rss|atom|plist|xaml|kml|gpx)$/i;
+  F.previewKind = function (mime, name) {
+    mime = String(mime || '').toLowerCase();
+    if (/xml|html|svg/.test(mime) || XML_EXT.test(name || '')) return 'xml';
+    if (/^image\//.test(mime)) return 'image';
+    if (mime === 'application/pdf') return 'pdf';
+    if (mime === 'text/markdown' || /\.(md|markdown)$/i.test(name || '')) return 'markdown';
+    if (/^text\/|json|javascript/.test(mime) || /\.(txt|js|ts|c|cpp|h|cs|m|java|kt|rs|zig|pl|go|sh|bash|zsh|py|json)$/i.test(name || '')) return 'text';
+    if (/^audio\//.test(mime)) return 'audio';
+    if (/^video\//.test(mime)) return 'video';
+    return 'none';
+  };
   function previewOf(data, mime, name) {
+    const kind = F.previewKind(mime, name);
+    if (kind === 'xml') return h('div', null, _t('XML 문서는 보안을 위해 미리보기 없이 내려받기만 할 수 있습니다.'));
+    if (kind === 'text' || kind === 'markdown') return h('pre', { style: 'white-space:pre-wrap' }, C.utf8.decode(data)); // shown as text, never rendered
+    if (kind === 'none') return h('div', null, _t('미리보기를 지원하지 않는 형식입니다. 내려받아 외부 앱으로 여세요.'));
     const url = URL.createObjectURL(new Blob([data], { type: mime }));
-    if (/^image\//.test(mime)) return h('img', { src: url, alt: name });
-    if (/^audio\//.test(mime)) return h('audio', { src: url, controls: true });
-    if (/^video\//.test(mime)) return h('video', { src: url, controls: true });
-    if (/pdf/.test(mime)) return h('iframe', { src: url, title: name, style: 'height:80vh' });
-    if (/^text\/|xml|json/.test(mime)) return h('pre', { style: 'white-space:pre-wrap' }, C.utf8.decode(data));
-    return h('div', null, _t('미리보기를 지원하지 않는 형식입니다. 내려받아 외부 앱으로 여세요.'));
+    if (kind === 'image') return h('img', { src: url, alt: name });
+    if (kind === 'pdf') return h('iframe', { src: url, title: name, style: 'height:80vh' });
+    if (kind === 'audio') return h('audio', { src: url, controls: true });
+    return h('video', { src: url, controls: true });
   }
   /** replaces an object segment's content: a new segment at the same place, the old one removed (both in history) */
   function replaceObject(world, id, src) {
@@ -616,19 +632,21 @@
     const s = R.sources.get(g.src); if (!s) { toast(_t('받아오는 중입니다')); return; }
     if (s.role === 'vobj') { const ref = JSON.parse(C.utf8.decode(s.data)); return vobjOpen(ref, s.name, s.mime); }
     if (s.mime === 'application/x-sboard-plc') return plcOpen(world, id, s);
-    const textual = /^text\/|xml|json|javascript/.test(s.mime) || /\.(txt|md|xml|html|js|ts|c|cpp|h|cs|m|java|kt|rs|zig|pl|go|sh|bash|zsh|py|json)$/i.test(s.name);
-    if (textual && SB.WitmedView) {
+    const kind = F.previewKind(s.mime, s.name), dl = h('button', { onclick: () => download(s.name, new Blob([s.data], { type: 'application/octet-stream' })) }, _t('내려받기'));
+    const edit = (kind === 'text' || kind === 'markdown') && SB.WitmedView ? h('button', { onclick: () => {
+      document.getElementById('viewer').classList.add('hidden');
       let cur = id;
-      return SB.WitmedView.open({
+      SB.WitmedView.open({
         text: C.utf8.decode(s.data), name: s.name,
         save: (text, name) => {
           const now = App.state(world).segs[cur]; if (!now) throw new Error(_t('세그먼트가 없어졌습니다'));
+          if (F.previewKind(guessMime(name), name) === 'xml') throw new Error(_t('XML 문서 이름으로는 저장할 수 없습니다'));
           cur = replaceObject(world, cur, { t: 'o', mime: guessMime(name) === 'application/octet-stream' ? s.mime : guessMime(name), name, role: s.role, data: C.utf8.encode(text) });
           return { version: App.world(world).length };
         },
       });
-    }
-    viewer(s.name, previewOf(s.data, s.mime, s.name), [h('button', { onclick: () => download(s.name, new Blob([s.data], { type: s.mime })) }, _t('내려받기'))]);
+    } }, _t('witmed로 편집')) : null;
+    viewer(s.name, previewOf(s.data, s.mime, s.name), [edit, dl]);
   };
   /* plc (Penless Canvas): a feed of other segObjs with comments; "#3" in a comment links to post 3 */
   function plcOpen(world, id, s) {

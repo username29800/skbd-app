@@ -60,6 +60,8 @@
           textp('a-colors', _t('scratch 색 목록'), '🌈', () => st().advas.colors, v => { st().advas.colors = v; }),
           num('a-slope', _t('그라데이션 기울기'), '⟋', () => st().advas.slope, v => { st().advas.slope = v; }, { step: 0.1, min: 0.05, max: 20 }),
           bool('a-shuffle', _t('색 순서 셔플'), '🔀', () => st().advas.shuffle, v => { st().advas.shuffle = v; }),
+          num('a-sgrow', _t('scribe 굵어지는 속도'), '↗', () => st().advas.scribeGrow == null ? 1 : st().advas.scribeGrow, v => { st().advas.scribeGrow = v; }, { step: 0.1, min: 0.1, max: 20 }),
+          num('a-sshrink', _t('scribe 가늘어지는 속도'), '↘', () => st().advas.scribeShrink == null ? 1 : st().advas.scribeShrink, v => { st().advas.scribeShrink = v; }, { step: 0.1, min: 0.1, max: 20 }),
         ] : [act('a-none', _t('advas 캔버스에서만 쓸 수 있습니다'), 'ⓘ', () => toast(_t('캔버스 메뉴에서 advas로 전환하거나 advas 캔버스를 만드세요')), { wide: true })]),
       ]),
       sub('m-tools', _t('그림 도구'), '📐', [
@@ -263,11 +265,12 @@
     const n = current(), items = itemsOf(n), pg = pages(items);
     M.page = Math.max(0, Math.min(M.page, pg.length - 1));
     const menu = h('div', { class: 'menu' });
+    el.replaceChildren(h('div', { class: 'menuwrap' }, navBar(), menu));
     menu.append(h('div', { class: 'crumb' },
       M.stack.length > 1 || M.param ? h('button', { onclick: () => { if (M.param) M.param = null; else { M.stack.pop(); M.page = 0; } M.zoom = null; UI.refresh(); } }, '◀') : null,
       h('b', null, M.stack.map(x => x.label).join(' › ')),
       el.id === 'menuPop' ? h('button', { onclick: () => UI.toggleMenu(false) }, '✕') : null));
-    if (M.param) { menu.append(paramView(M.param)); el.replaceChildren(menu); UI.quiver(); UI.status(); return; }
+    if (M.param) { menu.append(paramView(M.param)); UI.quiver(); UI.status(); return; }
     const area = h('div', { class: 'area' });
     const up = h('div', { class: 'scroll' + (M.page > 0 ? ' live' : ''), onclick: () => { if (M.page > 0) { M.page--; UI.refresh(); } } }, M.page > 0 ? '▲' : '');
     const down = h('div', { class: 'scroll' + (M.page < pg.length - 1 ? ' live' : ''), onclick: () => { if (M.page < pg.length - 1) { M.page++; UI.refresh(); } } }, M.page < pg.length - 1 ? `▼ ${M.page + 1}/${pg.length}` : (pg.length > 1 ? `${M.page + 1}/${pg.length}` : ''));
@@ -280,9 +283,20 @@
       area.append(h('div', { class: 'zoom', onclick: () => { M.zoom = null; UI.refresh(); } }, zt));
     }
     menu.append(area);
-    el.replaceChildren(menu);
     UI.quiver(); UI.status();
   };
+  /* the vertical navigation bar on the menu's left: home (the top menu), back, then the top-level groups; the group the
+     menu is in is marked. Moving between menus runs at once (no enlarged confirmation). */
+  function navBar() {
+    const top = M.stack[0], groups = itemsOf(top).filter(x => x.kind === 'sub'), inGroup = M.stack[1] && M.stack[1].id;
+    const go = stack => { M.stack = stack; M.page = 0; M.zoom = null; M.param = null; stack.forEach(register); UI.refresh(); };
+    const btn = (icon, title, cur, fn, off) => h('button', { class: 'nav' + (cur ? ' on' : ''), title, disabled: off ? true : null, onclick: e => { e.stopPropagation(); fn(); } }, h('span', { class: 'ic' }, icon), h('span', { class: 'lb' }, title));
+    return h('div', { class: 'menunav' },
+      btn('⌂', _t('처음'), M.stack.length === 1 && !M.param, () => go([top])),
+      btn('◀', _t('뒤로'), false, () => { if (M.param) { M.param = null; M.zoom = null; UI.refresh(); } else if (M.stack.length > 1) go(M.stack.slice(0, -1)); }, M.stack.length < 2 && !M.param),
+      h('div', { class: 'sep' }),
+      groups.map(gp => btn(gp.icon || '•', gp.label, inGroup === gp.id, () => go([top, gp]))));
+  }
   UI.reset = () => { M.stack = []; M.page = 0; M.zoom = null; M.param = null; registry.clear(); };
 
   /* ---------------- quiver: quick function history ---------------- */

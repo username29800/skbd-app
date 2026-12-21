@@ -49,6 +49,8 @@
   Tools.advasRaster = function (pts, a, bgColor) {
     const R0 = Math.max(0.25, +a.r || 1), kind = a.kind || 'flat', col = hex(a.color) || [17, 17, 17], bg = hex(bgColor || '#ffffff') || [255, 255, 255];
     if (kind === 'flat') return Tools.strokeRaster([pts.map(p => [p[0], p[1]])], R0, 0, a.color);
+    // soft / soft-pastel: one monolithic stroke, weighted by the distance to the sampled pen path
+    if (kind === 'soft' || kind === 'soft-pastel') return root.SBRaster.softStroke(pts, R0, col, bg, kind, Math.max(0.5, R0 / 4));
     const b = box([pts], R0 + 2), { c, g } = surface(b);
     const dabs = pts.length === 1 ? [pts[0].concat([0])] : resample(pts, Math.max(0.5, R0 / 3));
     const colors = String(a.colors || '').split(/[,\s]+/).map(hex).filter(Boolean);
@@ -69,17 +71,13 @@
       let r = R0;
       if (kind === 'scribe') { // fountain pen: grows with the time the pen is down (log), shrinks with the distance moved (rational)
         moved = d;
-        const grow = R0 * Math.log(1 + (t || 0) / 60) / Math.log(1 + 600 / 60);
-        const shrink = R0 * moved / (moved + 400);
-        r = Math.max(0, Math.min(R0, grow - shrink));
+        r = root.SBRaster.scribeRadius(R0, t || 0, moved, a.scribeGrow, a.scribeShrink);
         if (r <= 0.05) continue;
         g.fillStyle = rgba(col, 1); g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill(); continue;
       }
       if (kind === 'scratch') { g.fillStyle = rgba(scratchColor(d), 1); g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill(); continue; }
       const grad = g.createRadialGradient(x, y, 0, x, y, r);
-      if (kind === 'soft') { grad.addColorStop(0, rgba(col, 1)); grad.addColorStop(1, rgba(bg, 0)); }
-      else if (kind === 'soft-pastel') { grad.addColorStop(0, rgba(col, 1)); grad.addColorStop(1, rgba(bg, 1)); }
-      else { grad.addColorStop(0, rgba(col, 1)); grad.addColorStop(1, rgba(col, 0)); } // soft-alpha
+      grad.addColorStop(0, rgba(col, 1)); grad.addColorStop(1, rgba(col, 0)); // soft-alpha (dabs along the stroke)
       g.fillStyle = grad; g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill();
     }
     return { r: R.rasterOf(c), x: b.x, y: b.y };
