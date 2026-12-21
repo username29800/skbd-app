@@ -4714,68 +4714,112 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
   }
   F.adminMenu = function () {
     return [
-      { id: 'adCaps', label: _t('인스턴스 권한 (capability)'), icon: '🔑', kind: 'action', run: async () => {
-        const x = await chooseInstance(_t('권한을 바꿀 인스턴스')); if (!x) return;
-        const boxes = S.info.caps.map(c => { const b = h('input', { type: 'checkbox' }); b.checked = x.caps.includes(c); return [c, b]; });
-        const ok = await D.openDialog(`${x.name} (${x.id})`, h('div', { style: 'display:flex;flex-direction:column;gap:6px' }, boxes.map(([c, b]) => h('label', { class: 'row' }, b, c))), [['취소', false], ['저장', true, true]]);
-        if (ok) { await Net.post(`/instances/${x.id}`, { caps: boxes.filter(([, b]) => b.checked).map(([c]) => c) }); toast(_t('저장했습니다')); }
-      } },
+      ssSub('adCaps', _t('인스턴스 권한 (capability)'), '🔑', () => ssInstances('adCaps', null, x =>
+        ssSub('ac:' + x.id, instLabel(x), '🍱', () => (S.info.caps || []).map(c => tile(`acc:${x.id}:${c}`, c, x.caps.includes(c) ? '☑' : '☐', 'action', async () => {
+          const caps = x.caps.includes(c) ? x.caps.filter(y => y !== c) : x.caps.concat(c);
+          const out = await Net.post(`/instances/${x.id}`, { caps }); x.caps = out.caps; SS.insts = null;
+        }, { cur: () => x.caps.includes(c) })), { value: () => short(x.caps) }))),
       { id: 'adRename', label: _t('인스턴스 이름 바꾸기'), icon: '✎', kind: 'action', run: async () => { const x = await chooseInstance(_t('이름을 바꿀 인스턴스')); if (!x) return; const v = await D.askText(_t('새 이름'), x.name); if (v) await Net.post(`/instances/${x.id}`, { name: v.trim() }); } },
       { id: 'adVariant', label: _t('인스턴스 입력단 유형'), icon: '▤', kind: 'action', run: async () => { const x = await chooseInstance(_t('유형을 바꿀 인스턴스')); if (!x) return; const v = await D.choose(_t('입력단 유형'), ['integrated', 'synced', 'local-cached', 'dedicated'].map(k => ({ label: k, value: k }))); if (v) await Net.post(`/instances/${x.id}`, { variant: v }); } },
       { id: 'adTerm', label: _t('강제 종료 (비밀번호 없이)'), icon: '⏻', kind: 'action', run: async () => { const x = await chooseInstance(_t('종료할 인스턴스')); if (!x) return; if (await D.confirm(_t('강제 종료'), _t('{0} 인스턴스를 종료할까요?', x.id))) { await Net.post(`/instances/${x.id}/term`, { force: true }); toast(_t('종료했습니다')); } } },
       { id: 'adNew', label: _t('새 인스턴스 만들기'), icon: '＋', kind: 'action', run: async () => { const r = await Net.post('/instances', {}); toast(location.origin + '/' + r.id, 6000); } },
     ];
   };
+  /* ---------------- skbd-session: permission management as a button menu ----------------
+     Everything is menu tiles (point and flip): lists of instances, role tags, capabilities and canvases are tiles, a
+     tile that changes something asks for the second press (enlarged confirmation), the role name is the menu's own text
+     parameter (6-button keyboard). What the server knows is kept here and fetched when a menu needs it. */
+  const SS = { view: undefined, tags: null, insts: null, name: '', busy: {} };
+  F.sessionStale = function () { SS.tags = null; SS.insts = null; SS.view = undefined; };
+  function ssLoad(key, fn) {
+    if (SS.busy[key]) return;
+    SS.busy[key] = true;
+    fn().then(v => { SS[key] = v; }, e => { toast(e.message); SS[key] = key === 'view' ? null : []; })
+      .finally(() => { SS.busy[key] = false; if (SB.UI && SB.UI.refresh) SB.UI.refresh(); });
+  }
+  const tile = (id, label, icon, kind, run, o) => Object.assign({ id, label, icon, kind, run }, o);
+  const ssSub = (id, label, icon, items, o) => Object.assign({ id, label, icon, kind: 'sub', items }, o);
+  const ssWait = id => [tile(id + ':wait', _t('불러오는 중…'), '⏳', 'action', () => {}, { wide: true })];
+  const ssNone = (id, text) => [tile(id + ':none', text, 'ⓘ', 'action', () => toast(text), { wide: true })];
+  const short = a => (a && a.length ? a.join(' ') : '-');
+  function ssTags(id, make) {
+    if (!SS.tags) { ssLoad('tags', async () => (await Net.get('/roles')).tags); return ssWait(id); }
+    return Object.entries(SS.tags).map(([t, v]) => make(t, v));
+  }
+  function ssInstances(id, filter, make) {
+    if (!SS.insts) { ssLoad('insts', async () => (await Net.get('/instances')).instances); return ssWait(id); }
+    const list = SS.insts.filter(x => x.id !== 'root' && (!filter || filter(x)));
+    return list.length ? list.map(make) : ssNone(id, _t('해당하는 인스턴스가 없습니다'));
+  }
+  const instLabel = x => `${x.name}`;
+  const instValue = x => `${x.id}${x.role ? ' · ' + x.role : ''}`;
+
+  /* role build: an empty temporary role space; select one source tag and commit, as often as needed; the override;
+     then masking by this instance's own capabilities and scope, saved as <instance>_<name> */
+  async function build(body) {
+    try { SS.view = await Net.post('/roles/build', body); }
+    catch (e) { if (e.code === 'no-build') SS.view = null; throw e; }
+  }
+  function overrideSet(side, kind, value, on) {
+    const o = JSON.parse(JSON.stringify(SS.view.override)), other = side === 'add' ? 'remove' : 'add';
+    o[side][kind] = o[side][kind].filter(x => x !== value); o[other][kind] = o[other][kind].filter(x => x !== value); // one side at a time
+    if (on) o[side][kind].push(value);
+    return build({ action: 'override', add: o.add, remove: o.remove });
+  }
+  function overrideTiles(side, kind) {
+    const v = SS.view, has = x => v.override[side][kind].includes(x);
+    const values = kind === 'caps' ? (S.info.caps || []).map(c => [c, c])
+      : [['*', _t('모든 캔버스 (*)')]].concat(S.canvases.map(c => [c.id, c.name])).concat(v.override[side].scope.filter(x => x !== '*' && !S.canvases.some(c => c.id === x)).map(x => [x, x]));
+    return values.map(([x, label]) => tile(`bo:${side}:${kind}:${x}`, label, has(x) ? '☑' : '☐', 'action', () => overrideSet(side, kind, x, !has(x)), { cur: () => SS.view && SS.view.override[side][kind].includes(x), value: () => kind === 'scope' && x !== '*' ? x : '' }));
+  }
+  function buildItems() {
+    if (SS.view === undefined) { ssLoad('view', async () => { try { return await Net.post('/roles/build', { action: 'view' }); } catch (e) { if (e.code === 'no-build') return null; throw e; } }); return ssWait('bld'); }
+    const v = SS.view, me = Net.inst;
+    if (!v) return [tile('bStart', _t('빌드 시작'), '▶', 'change', () => build({ action: 'start' }), { desc: _t('빈 임시 role space를 만듭니다'), wide: true })];
+    return [
+      tile('bSpace', _t('임시 role space'), 'ℹ', 'action', () => toast(_t('권한: {0} · scope: {1}', short(v.caps), short(v.scope)), 5000), { wide: true, value: () => `${short(v.caps)} · ${short(v.scope)}` }),
+      ssSub('bTags', _t('source 태그 선택'), '🏷', () => ssTags('bTags', (t, x) => tile('bt:' + t, t, '🏷', 'action', () => build({ action: 'select', tag: t }), { cur: () => SS.view && SS.view.selected === t, value: () => short(x.caps) })), { value: () => (SS.view && SS.view.selected) || '-' }),
+      tile('bCommit', _t('커밋 (병합)'), '⊕', 'change', () => { if (!SS.view.selected) { toast(_t('먼저 source 태그를 고르세요')); return; } return build({ action: 'commit' }); }, { desc: v.selected ? _t('{0}을(를) 임시 role space에 합칩니다', v.selected) : _t('먼저 source 태그를 고르세요') }),
+      ssSub('bOver', 'override', '±', () => [
+        ssSub('bAddC', _t('부여할 권한'), '＋', () => overrideTiles('add', 'caps'), { value: () => short(SS.view.override.add.caps) }),
+        ssSub('bRemC', _t('제거할 권한'), '－', () => overrideTiles('remove', 'caps'), { value: () => short(SS.view.override.remove.caps) }),
+        ssSub('bAddS', _t('부여할 스코프'), '＋', () => overrideTiles('add', 'scope'), { value: () => short(SS.view.override.add.scope) }),
+        ssSub('bRemS', _t('제거할 스코프'), '－', () => overrideTiles('remove', 'scope'), { value: () => short(SS.view.override.remove.scope) }),
+      ]),
+      tile('bResult', _t('결과 (마스킹 전)'), '≡', 'action', () => toast(_t('권한: {0} · scope: {1}', short(v.result.caps), short(v.result.scope)), 5000), { wide: true, value: () => `${short(v.result.caps)} · ${short(v.result.scope)}` }),
+      { id: 'bName', label: _t('역할 이름'), icon: '✎', kind: 'param', param: { type: 'text', get: () => SS.name, set: x => { SS.name = String(x || '').trim(); } }, value: () => SS.name || '-' },
+      tile('bFinish', _t('완료 (저장)'), '✔', 'change', async () => {
+        if (!SS.name) { toast(_t('먼저 역할 이름을 정하세요')); return; }
+        const r = await Net.post('/roles/build', { action: 'finish', name: SS.name });
+        SS.view = null; SS.tags = null; SS.name = '';
+        toast(_t('역할 {0}: {1}', r.name, short(r.caps)), 5000);
+      }, { desc: _t('{0}_{1} 로 저장합니다 (내 권한과 스코프로 마스킹)', me, SS.name || _t('이름')) }),
+      tile('bRestart', _t('처음부터 다시'), '↺', 'change', () => build({ action: 'start' }), { desc: _t('임시 role space를 비웁니다') }),
+    ];
+  }
+
   F.sessionMenu = function () {
     const on = S.info.session, me = Net.inst;
     const items = [];
-    if (me === 'root') items.push({ id: 'ssOn', label: _t('session 모드'), icon: '🏛', kind: 'param', param: { type: 'bool', get: () => S.info.session, set: async v => { await Net.post('/session', { on: v }); S.info.session = v; SB.UI.reset(); SB.UI.refresh(); } }, value: () => S.info.session ? _t('켬') : _t('끔') });
+    if (me === 'root') items.push({ id: 'ssOn', label: _t('session 모드'), icon: '🏛', kind: 'param', param: { type: 'bool', get: () => S.info.session, set: async v => { await Net.post('/session', { on: v }); S.info.session = v; F.sessionStale(); SB.UI.reset(); SB.UI.refresh(); } }, value: () => S.info.session ? _t('켬') : _t('끔') });
     if (!on) return items;
+    const mine = x => me === 'root' || x.parent === me; // my direct children
     items.push(
-      { id: 'ssBuild', label: _t('역할 빌드'), icon: '🧱', kind: 'action', run: F.roleBuild },
-      { id: 'ssAssign', label: _t('직계 하위에 역할 할당'), icon: '🏷', kind: 'action', run: async () => {
-        const x = await chooseInstance(_t('역할을 줄 직계 하위 인스턴스'), i => me === 'root' || i.parent === me); if (!x) return;
-        const tags = (await Net.get('/roles')).tags;
-        const r = await D.choose(_t('역할'), Object.entries(tags).map(([k, v]) => ({ label: k, desc: `${v.caps.join(' ')} · scope ${v.scope.join(' ')}`, value: k }))); if (!r) return;
-        const out = await Net.post(`/instances/${x.id}`, { role: r }); toast(_t('할당했습니다 (마스킹 후: {0})', out.caps.join(' ') || '-'));
-      } },
-      { id: 'ssParent', label: _t('소속 / 위임'), icon: '🌳', kind: 'action', run: async () => {
-        const x = await chooseInstance(me === 'root' ? _t('소속을 바꿀 인스턴스') : _t('위임할 직계 하위 인스턴스'), i => me === 'root' || i.parent === me); if (!x) return;
-        const r = await Net.get('/instances');
-        const p = await D.choose(_t('새 실질적 직계 상위'), [{ label: _t('(루트만)'), value: 'root' }].concat(r.instances.filter(i => i.id !== x.id && i.id !== 'root').map(i => ({ label: `${i.name} (${i.id})`, value: i.id })))); if (!p) return;
-        await Net.post(`/instances/${x.id}`, { parent: p }); toast(_t('바꿨습니다'));
-      } },
-      { id: 'ssChild', label: _t('직계 하위 인스턴스 만들기'), icon: '＋', kind: 'action', when: () => App.can('sys/destructive'), run: async () => { const r = await Net.post('/instances', {}); toast(location.origin + '/' + r.id, 6000); } },
-      { id: 'ssTerm', label: _t('직계 하위 인스턴스 종료'), icon: '⏻', kind: 'action', when: () => App.can('sys/destructive'), run: async () => { const x = await chooseInstance(_t('종료할 직계 하위'), i => me === 'root' || i.parent === me); if (x && await D.confirm(_t('종료'), x.id)) await Net.post(`/instances/${x.id}/term`, { force: true }); } },
+      ssSub('ssBuild', _t('역할 빌드'), '🧱', buildItems),
+      ssSub('ssAssign', _t('직계 하위에 역할 할당'), '🏷', () => ssInstances('ssAssign', mine, x =>
+        ssSub('as:' + x.id, instLabel(x), '🍱', () => ssTags('as:' + x.id, (t, r) => tile(`asr:${x.id}:${t}`, t, '🏷', 'change', async () => {
+          const out = await Net.post(`/instances/${x.id}`, { role: t }); SS.insts = null;
+          toast(_t('{0}에 {1} 할당 (마스킹 후: {2})', x.id, t, short(out.caps)), 5000);
+        }, { cur: () => x.role === t, value: () => short(r.caps), desc: _t('{0}({1})에 {2}을(를) 할당합니다. 내 권한으로 마스킹됩니다', x.name, x.id, t) })), { value: () => instValue(x) }))),
+      ssSub('ssParent', _t('소속 / 위임'), '🌳', () => ssInstances('ssParent', mine, x =>
+        ssSub('pa:' + x.id, instLabel(x), '🍱', () => [['root', _t('(루트만)')]].concat(SS.insts.filter(i => i.id !== x.id && i.id !== 'root').map(i => [i.id, `${i.name}`])).map(([p, label]) =>
+          tile(`pap:${x.id}:${p}`, label, '↑', 'change', async () => { await Net.post(`/instances/${x.id}`, { parent: p }); SS.insts = null; toast(_t('{0}의 직계 상위: {1}', x.id, p)); },
+            { cur: () => (x.parent || 'root') === p, value: () => p === 'root' ? '' : p, desc: _t('{0}의 실질적 직계 상위를 {1}(으)로 바꿉니다', x.id, p) })), { value: () => `${x.id} · ↑${x.parent || 'root'}` }))),
+      tile('ssChild', _t('직계 하위 인스턴스 만들기'), '＋', 'change', async () => { const r = await Net.post('/instances', {}); SS.insts = null; toast(location.origin + '/' + r.id, 6000); }, { when: () => App.can('sys/destructive'), desc: _t('새 인스턴스를 내 직계 하위로 만듭니다') }),
+      ssSub('ssTerm', _t('직계 하위 인스턴스 종료'), '⏻', () => ssInstances('ssTerm', mine, x =>
+        tile('tm:' + x.id, instLabel(x), '⏻', 'change', async () => { await Net.post(`/instances/${x.id}/term`, { force: true }); SS.insts = null; toast(_t('{0} 종료함', x.id)); }, { value: () => x.id, desc: _t('{0}({1})을(를) 종료합니다', x.name, x.id) })), { when: () => App.can('sys/destructive') }),
     );
     return items.filter(x => !x.when || x.when());
-  };
-  /** role build: an empty temporary role space; select one source tag and commit, as often as needed; the override;
-   *  then masking by this instance's own capabilities and scope, saved as <instance>_<name> */
-  F.roleBuild = async function () {
-    let view = await Net.post('/roles/build', { action: 'start' });
-    const tags = (await Net.get('/roles')).tags;
-    for (;;) {
-      const body = h('div', { style: 'display:flex;flex-direction:column;gap:6px;font-size:14px' },
-        h('div', null, _t('임시 role space: {0}', view.caps.join(' ') || '-'), h('br'), 'scope: ' + (view.scope.join(' ') || '-')),
-        h('div', null, _t('선택한 태그: {0}', view.selected || '-')), h('div', { style: 'color:var(--muted)' }, _t('결과(마스킹 전): {0} · scope {1}', view.result.caps.join(' ') || '-', view.result.scope.join(' ') || '-')));
-      const a = await D.openDialog(_t('역할 빌드'), body, [['취소', null], [_t('태그 선택'), 'select'], [_t('커밋 (병합)'), 'commit'], ['override', 'override'], [_t('완료'), 'finish', true]]);
-      if (!a) return;
-      try {
-        if (a === 'select') { const t = await D.choose(_t('source role tag'), Object.entries(tags).map(([k, v]) => ({ label: k, desc: v.caps.join(' ') + ' · ' + v.scope.join(' '), value: k }))); if (t) view = await Net.post('/roles/build', { action: 'select', tag: t }); }
-        else if (a === 'commit') view = await Net.post('/roles/build', { action: 'commit' });
-        else if (a === 'override') {
-          const ac = await D.askText(_t('부여할 권한 (공백 구분)'), view.override.add.caps.join(' ')), rc = await D.askText(_t('제거할 권한'), view.override.remove.caps.join(' '));
-          const as = await D.askText(_t('부여할 스코프 (캔버스 id, *)'), view.override.add.scope.join(' ')), rs = await D.askText(_t('제거할 스코프'), view.override.remove.scope.join(' '));
-          const sp = v => String(v || '').split(/\s+/).filter(Boolean);
-          view = await Net.post('/roles/build', { action: 'override', add: { caps: sp(ac), scope: sp(as) }, remove: { caps: sp(rc), scope: sp(rs) } });
-        } else if (a === 'finish') {
-          const name = await D.askText(_t('역할 이름 (저장 이름: {0}_이름)', Net.inst), ''); if (!name) continue;
-          const r = await Net.post('/roles/build', { action: 'finish', name: name.trim() });
-          toast(_t('역할 {0}: {1}', r.name, r.caps.join(' ') || '-'), 5000); return;
-        }
-      } catch (e) { toast(e.message); }
-    }
   };
 })(typeof self !== 'undefined' ? self : this);
 
@@ -5074,7 +5118,7 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
     try {
       const r = await Net.get('/hello');
       if (!r.authed) { if (!S.pwChanging) await G.signInAgain(r); return; }
-      S.info = r; SB.UI.reset(); SB.UI.refresh();
+      S.info = r; if (SB.Features.sessionStale) SB.Features.sessionStale(); SB.UI.reset(); SB.UI.refresh();
     } catch (err) { if (err.status === 404) G.ended(_t('이 인스턴스는 종료되었습니다')); }
   };
   G.ended = function (msg) {
