@@ -17,13 +17,16 @@
     for (const c of kids.flat()) if (c != null && c !== false) el.append(c.nodeType ? c : String(c));
     return el;
   };
+  /* fill an element with children: arrays are flattened and null/false left out. The DOM's own replaceChildren() does
+     neither, and would show an array as "[object HTMLButtonElement],…" and a null as "null". */
+  const fill = (el, ...kids) => { el.replaceChildren(...kids.flat(Infinity).filter(c => c != null && c !== false)); return el; };
   const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   let toastT;
   function toast(msg, ms) {
     const t = $('#toast'); t.textContent = msg; t.classList.remove('hidden');
     clearTimeout(toastT); toastT = setTimeout(() => t.classList.add('hidden'), ms || 2600);
   }
-  SB.util = { $, h, esc, toast };
+  SB.util = { $, h, fill, esc, toast };
 
   /* ---------------- dialogs ---------------- */
   const dlg = () => $('#dialog');

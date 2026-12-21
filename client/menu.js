@@ -6,7 +6,7 @@
  * menus, changing a parameter and entries that only run a function (no tool) run at once. */
 (function (root) {
   'use strict';
-  const SB = root.SB, S = SB.S, App = SB.App, Tools = SB.Tools, { h, toast } = SB.util;
+  const SB = root.SB, S = SB.S, App = SB.App, Tools = SB.Tools, { h, fill, toast } = SB.util;
   const UI = SB.UI = {};
   const F = () => SB.Features;
   const st = () => S.settings;
@@ -326,14 +326,14 @@
     const left = document.getElementById('leftbar'), bottom = document.getElementById('toolbar');
     if (left) {
       const top = current(), pop = container().id === 'menuPop', open = !pop || !document.getElementById('menuPop').classList.contains('hidden');
-      left.replaceChildren(
+      fill(left,
         pop ? barBtn('☰', _t('메뉴'), open && M.stack.length === 1, () => { M.stack = [top]; M.param = null; M.zoom = null; UI.toggleMenu(); }) : null,
         pop ? h('div', { class: 'sep' }) : null,
         itemsOf(top).filter(x => x.kind === 'sub').map(g => barBtn(g.icon || '•', g.label, open && M.stack[1] && M.stack[1].id === g.id, () => UI.openGroup(g.id))));
     }
     if (bottom) {
       const t = id => () => { Tools.set(id); UI.used(Tools.AREA[id], id); };
-      bottom.replaceChildren(
+      fill(bottom,
         barBtn('✎', _t('그리기'), S.tool === 'draw' && !S.pick, t('draw')),
         barBtn('⌫', _t('지우개'), S.tool === 'erase' && !S.pick, t('erase')),
         advas() ? barBtn('🖌', _t('advas 브러시'), S.tool === 'brush' && !S.pick, t('brush')) : null,
