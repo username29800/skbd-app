@@ -302,21 +302,34 @@ test('this machine (loopback, not through a proxy) is never dropped', async () =
   } finally { await app.close(); }
 });
 
-test('HTTPS: the server answers over TLS and its cookies are Secure', async () => {
-  const { execFileSync } = require('child_process');
+test('HTTPS with the local CA: trusted once the CA is, cookies Secure, the CA served at /ca.crt, renewed for new names', async () => {
+  const X = require('../server/x509.js'), crypto = require('crypto');
   const d = fs.mkdtempSync(path.join(os.tmpdir(), 'sbt-'));
-  try { execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-subj', '/CN=localhost', '-days', '1', '-keyout', path.join(d, 'k.pem'), '-out', path.join(d, 'c.pem')], { stdio: 'ignore' }); } catch (e) { console.log('       (no openssl here: skipped)'); return; }
-  const app = createApp({ dataDir: path.join(d, 'data'), htmlFile: __filename, rootPassword: 'rootpw', tls: { key: fs.readFileSync(path.join(d, 'k.pem')), cert: fs.readFileSync(path.join(d, 'c.pem')) } });
+  const t = X.ensureLocalCA(path.join(d, 'tls'), ['localhost', '127.0.0.1']);
+  assert.deepStrictEqual(t.made, ['ca', 'cert']);
+  const ca = new crypto.X509Certificate(t.ca), cert = new crypto.X509Certificate(t.cert);
+  assert.ok(ca.ca && !cert.ca && cert.checkIssued(ca) && cert.verify(ca.publicKey));
+  assert.ok(cert.checkHost('localhost') && cert.checkIP('127.0.0.1'));
+  assert.deepStrictEqual(X.ensureLocalCA(path.join(d, 'tls'), ['localhost', '127.0.0.1']).made, [], 'kept while nothing changed');
+  const again = X.ensureLocalCA(path.join(d, 'tls'), ['localhost', '127.0.0.1', '192.0.2.44']);
+  assert.deepStrictEqual(again.made, ['cert'], 'a new address: a new server certificate from the same CA (devices need nothing new)');
+  assert.ok(new crypto.X509Certificate(again.cert).checkIP('192.0.2.44'));
+  const app = createApp({ dataDir: path.join(d, 'data'), htmlFile: __filename, rootPassword: 'rootpw', tls: { key: again.key, cert: again.cert, ca: again.ca } });
   await new Promise(r => app.server.listen(0, '127.0.0.1', r));
   try {
-    const https = require('https');
-    const res = await new Promise((resolve, reject) => {
-      const rq = https.request({ host: '127.0.0.1', port: app.server.address().port, path: '/api/login', method: 'POST', rejectUnauthorized: false, headers: { 'content-type': 'application/json' } }, resolve);
-      rq.on('error', reject); rq.end(JSON.stringify({ inst: 'root', password: 'rootpw' }));
+    const https = require('https'), port = app.server.address().port;
+    const req = (p, body) => new Promise((resolve, reject) => {
+      // rejectUnauthorized stays on: the connection is trusted through the CA alone (as on a device that installed it)
+      const rq = https.request({ host: '127.0.0.1', servername: 'localhost', port, path: p, method: body ? 'POST' : 'GET', ca: again.ca, headers: body ? { 'content-type': 'application/json' } : {} }, res => { const ch = []; res.on('data', c => ch.push(c)); res.on('end', () => resolve({ res, body: Buffer.concat(ch) })); });
+      rq.on('error', reject); rq.end(body ? JSON.stringify(body) : undefined);
     });
-    assert.strictEqual(res.statusCode, 200);
-    assert.ok(/; Secure/.test(res.headers['set-cookie'][0]));
-    res.resume();
+    const login = await req('/api/login', { inst: 'root', password: 'rootpw' });
+    assert.strictEqual(login.res.statusCode, 200);
+    assert.ok(/; Secure/.test(login.res.headers['set-cookie'][0]));
+    const got = await req('/ca.crt');
+    assert.strictEqual(got.res.headers['content-type'], 'application/x-x509-ca-cert');
+    assert.ok(new crypto.X509Certificate(got.body).ca, 'the CA, in DER');
+    await assert.rejects(new Promise((resolve, reject) => { const rq = https.request({ host: '127.0.0.1', port, path: '/', rejectUnauthorized: true }, resolve); rq.on('error', reject); rq.end(); }), 'without the CA: not trusted');
   } finally { await app.close(); }
 });
 
