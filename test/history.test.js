@@ -155,6 +155,10 @@ test('smooth viewport: antialiased from the edge points at screen resolution, th
   const og = R.aaUpscale({ w: 16, h: 1, data: g }, 4, 64, 4), levels = new Set();
   for (let i = 0; i < 64; i++) levels.add(og[(64 + i) * 4 + 3]);
   assert.ok(levels.size > 30, 'many alpha levels: ' + levels.size);
+  // the AA distance (screen px) sets how wide the edge is, up to one canvas pixel
+  const width = dist => { const q = R.aaUpscale({ w: W, h: Hh, data: d }, s, W * s, Hh * s, dist); let p = 0; for (let i = 0; i < W * s; i++) { const a = q[(30 * W * s + i) * 4 + 3]; if (a > 0 && a < 255) p++; } return p; };
+  assert.ok(width(4) > width(1) + 3 && width(8) > width(4), 'wider with a longer distance');
+  assert.deepStrictEqual(Array.from(R.aaUpscale({ w: W, h: Hh, data: d }, s, W * s, Hh * s, 1)), Array.from(o), 'default 1');
   // the same work in slices: it yields after every row, and ends with the same picture
   const it = R.aaSteps({ w: W, h: Hh, data: d }, s, W * s, Hh * s); let n = 0, step;
   while (!(step = it.next()).done) n++;

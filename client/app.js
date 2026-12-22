@@ -9,7 +9,7 @@
     angle: 60, angleUnit: 'deg', text: { size: 32, color: '#1b1b1b' },
     advas: { kind: 'flat', r: 6, color: '#1b1b1b', colors: '#e03131,#f08c00,#2f9e44,#1971c2,#7048e8', slope: 1, shuffle: false, rFn: 'r', pick: 'median', scribeGrow: 1, scribeShrink: 1, scribeK: 42 },
     calc: { expr: 'sin(x)', xr: [-10, 10], integ: false, ab: [0, 3.14159], w: 480, h: 320, angle: 'rad' },
-    autovp: { anchor: 'tl', kx: 2, ky: 2 }, vpStep: 40, zoomView: 'smooth', quiverLast: {}, segObjLimit: 0,
+    autovp: { anchor: 'tl', kx: 2, ky: 2 }, vpStep: 40, zoomView: 'smooth', aaDist: 1, quiverLast: {}, segObjLimit: 0,
   };
   const S = SB.S = {
     settings: JSON.parse(JSON.stringify(DEFAULTS)), info: null, canvases: [], cid: null,
@@ -362,10 +362,10 @@
       if (ex.world === 'virtual') R.drawState(g, S.doc.state(), { alpha: 0.35, scale: v.scale, smooth: S.settings.zoomView });
       R.drawState(g, doc.stateAt(ex.n), { scale: v.scale, smooth: S.settings.zoomView });
     } else if (mode === 'integrated') {
-      const layers = [st, S.vdoc && S.vdoc.state()], o = { scale: v.scale, smooth: S.settings.zoomView };
+      const layers = [st, S.vdoc && S.vdoc.state()], o = { scale: v.scale, smooth: S.settings.zoomView, aaDist: S.settings.aaDist };
       if (!(o.smooth === 'aa' && R.drawSmoothViewport(g, layers, v, r, o))) R.drawLayers(g, layers, o);
     } else if (mode === 'synced') {
-      const o = { scale: v.scale, smooth: S.settings.zoomView };
+      const o = { scale: v.scale, smooth: S.settings.zoomView, aaDist: S.settings.aaDist };
       if (!(o.smooth === 'aa' && R.drawSmoothViewport(g, [S.shown || st], v, r, o))) R.drawState(g, S.shown || st, o);
     } else if (mode === 'local-cached') {
       g.strokeStyle = '#333'; g.fillStyle = '#333'; g.lineCap = 'round'; g.lineJoin = 'round';
