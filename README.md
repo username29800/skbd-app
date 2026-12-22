@@ -57,7 +57,7 @@ node server.js --install-ca                      # 서버의 로컬 CA를 이 �
 
 ## pirlma (확장 모듈)
 
-pirlma(persona, infinitely recursive logical machine array, self-generative model)는 실험용 자체 인공지능입니다. 메뉴 › 설정 › pirlma에서 콘솔을 열고, 루트 인스턴스는 같은 곳에서 모듈을 켜고 끄거나 데이터를 초기화합니다(기본 켬). 끄면 다른 인스턴스의 메뉴에서 사라지고, 상태는 `data/pirlma/state.json`에 저장되어 다시 켜면 이어서 작동합니다. 서버를 `createApp({ pirlma: false })`로 만들면 늘 꺼집니다.
+pirlma(persona, infinitely recursive logical machine array, self-generative model)는 실험용 자체 인공지능입니다. 메뉴 › 설정 › pirlma에서 콘솔을 열고, 루트 인스턴스는 같은 곳에서 모듈을 켜고 끄거나 데이터를 초기화합니다(**기본 끔**: 루트가 켜기 전에는 돌지도 저장하지도 않습니다). 꺼져 있으면 다른 인스턴스의 메뉴에는 "꺼져 있음"만 보이고, 상태는 `data/pirlma/state.json`에 저장되어 다시 켜면 이어서 작동합니다. 서버를 `createApp({ pirlma: false })`로 만들면 늘 꺼집니다.
 
 - **연속된 의식 (U0)**: 묻고 답하지 않습니다. 서버에서 켜져 있는 동안 혼자 계속 한 단계씩 작동하고(템포 1에서 0.2초마다), 콘솔은 그 출력 흐름을 보여 줄 뿐입니다. 상태는 1분마다, 끌 때, 서버가 멈출 때 저장합니다.
 - **항목 (A0, I2a, C0, C2)**: 항목은 벡터 하나(개념적 항목)와 항목 자신의 신경망의 복합체입니다. 항목은 id로만 구분되고 내용은 맹목적인 벡터입니다. 처음 8개로 시작해 최대 64개까지 스스로 만듭니다.

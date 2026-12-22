@@ -67,8 +67,8 @@ function createApp(o) {
   const store = new Store(dataDir, { deriveSync: o.deriveSync });
   const inst = new Instances(store, { sessionMs: o.sessionMs });
   if (!inst.rootReady() && o.rootPassword) { const h = require('./server/instances.js').hashPassword(o.rootPassword); inst.setPasswordHash(ROOT, h.salt, h.hash); }
-  // pirlma: the experimental extension module, on unless the root instance turned it off (o.pirlma: false keeps it off)
-  const pirlma = new (require('./server/pirlma.js').PirlmaHost)(path.join(dataDir, 'pirlma'), o.pirlma !== false && inst.settings.pirlma !== false);
+  // pirlma: the experimental extension module, off until the root instance turns it on (o.pirlma: false keeps it off)
+  const pirlma = new (require('./server/pirlma.js').PirlmaHost)(path.join(dataDir, 'pirlma'), o.pirlma !== false && inst.settings.pirlma === true);
   // who is connecting (allowed proxies: the environment's and the root's own list) and the IP drop list
   const envProxies = (o.trustedProxies || []).map(String).filter(Boolean);
   const security = new Security(store.p('security'), { proxies: () => envProxies.concat(inst.settings.trustedProxies || []), now: o.now });

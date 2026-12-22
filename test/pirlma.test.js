@@ -177,12 +177,18 @@ async function boot() {
   return { app, call, dir };
 }
 
-test('the server: an extension module that runs on its own, reachable by signed-in instances, turned off by the root', async () => {
+test('the server: an extension module, off until the root turns it on, that then runs on its own for signed-in instances', async () => {
   const { app, call, dir } = await boot();
   try {
-    assert.strictEqual((await call('GET', '/api/hello')).body.pirlma, true, 'on by default');
+    assert.strictEqual((await call('GET', '/api/hello')).body.pirlma, false, 'off by default');
+    assert.strictEqual((await call('GET', '/api/pirlma')).body.enabled, false);
+    assert.strictEqual((await call('POST', '/api/pirlma/input', { text: 'hello' })).status, 403);
+    assert.ok(!fs.existsSync(path.join(dir, 'data', 'pirlma', 'state.json')), 'nothing runs or is saved while off');
+    let s = await call('POST', '/api/pirlma/enable', { on: true });
+    assert.strictEqual(s.status, 200); assert.strictEqual(s.body.enabled, true); assert.strictEqual(app.inst.settings.pirlma, true);
+    assert.strictEqual((await call('GET', '/api/hello')).body.pirlma, true);
     await new Promise(r => setTimeout(r, 700));
-    let s = await call('GET', '/api/pirlma');
+    s = await call('GET', '/api/pirlma');
     assert.strictEqual(s.status, 200); assert.ok(s.body.enabled && s.body.tick > 0, 'it stepped by itself');
     assert.strictEqual((await call('POST', '/api/pirlma/input', { text: 'hello' })).status, 200);
     // another instance reads and types, but cannot turn it off
