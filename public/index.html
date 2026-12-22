@@ -2800,11 +2800,17 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
     let s = null; try { s = sources.get(g.src); } catch (e) { s = null; }
     return !s || s.role !== 'attachment';
   };
-  /** draws the segments of st (ctx in canvas coordinates). o: { alpha, scale, layer: 'base' | 'top' (default: both) } */
+  /** draws the segments of st (ctx in canvas coordinates). o: { alpha, scale, layer: 'base' | 'top' (default: both),
+      smooth: 'smooth' (default) | 'pixel' (how a zoomed-in view shows the stretched pixels) } */
   Render.drawState = function (ctx, st, o) {
     o = o || {};
     ctx.save();
     if (o.alpha != null) ctx.globalAlpha = o.alpha;
+    /* segments are stored at the canvas's own resolution, so a zoomed-in view stretches each canvas pixel over several
+       screen pixels: o.smooth 'pixel' shows them as crisp squares, anything else (the default) interpolates them smoothly */
+    const smooth = o.smooth !== 'pixel';
+    ctx.imageSmoothingEnabled = smooth;
+    if (smooth) ctx.imageSmoothingQuality = 'high';
     const order = root.SBHistory.displayOrder(st, (id, g) => Render.isTop(g));
     for (const id of order) {
       const g = st.segs[id];
@@ -2851,7 +2857,7 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
     angle: 60, angleUnit: 'deg', text: { size: 32, color: '#1b1b1b' },
     advas: { kind: 'flat', r: 6, color: '#1b1b1b', colors: '#e03131,#f08c00,#2f9e44,#1971c2,#7048e8', slope: 1, shuffle: false, rFn: 'r', pick: 'median', scribeGrow: 1, scribeShrink: 1, scribeK: 42 },
     calc: { expr: 'sin(x)', xr: [-10, 10], integ: false, ab: [0, 3.14159], w: 480, h: 320, angle: 'rad' },
-    autovp: { anchor: 'tl', kx: 2, ky: 2 }, vpStep: 40, quiverLast: {}, segObjLimit: 0,
+    autovp: { anchor: 'tl', kx: 2, ky: 2 }, vpStep: 40, zoomView: 'smooth', quiverLast: {}, segObjLimit: 0,
   };
   const S = SB.S = {
     settings: JSON.parse(JSON.stringify(DEFAULTS)), info: null, canvases: [], cid: null,
@@ -3201,12 +3207,12 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
     const mode = variant();
     if (S.explorer) {
       const ex = S.explorer, doc = App.world(ex.world);
-      if (ex.world === 'virtual') R.drawState(g, S.doc.state(), { alpha: 0.35, scale: v.scale });
-      R.drawState(g, doc.stateAt(ex.n), { scale: v.scale });
+      if (ex.world === 'virtual') R.drawState(g, S.doc.state(), { alpha: 0.35, scale: v.scale, smooth: S.settings.zoomView });
+      R.drawState(g, doc.stateAt(ex.n), { scale: v.scale, smooth: S.settings.zoomView });
     } else if (mode === 'integrated') {
-      R.drawLayers(g, [st, S.vdoc && S.vdoc.state()], { scale: v.scale });
+      R.drawLayers(g, [st, S.vdoc && S.vdoc.state()], { scale: v.scale, smooth: S.settings.zoomView });
     } else if (mode === 'synced') {
-      R.drawState(g, S.shown || st, { scale: v.scale });
+      R.drawState(g, S.shown || st, { scale: v.scale, smooth: S.settings.zoomView });
     } else if (mode === 'local-cached') {
       g.strokeStyle = '#333'; g.fillStyle = '#333'; g.lineCap = 'round'; g.lineJoin = 'round';
       for (const t of S.traces) drawTrace(g, t);
@@ -3711,6 +3717,7 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
         ] : [act('objNone', _t('segObj가 켜진 캔버스에서만 쓸 수 있습니다'), 'ⓘ', () => toast(_t('캔버스를 만들 때 segObj 지원을 켜세요')), { wide: true }), objOpen(_t('첨부 열기'))]),
       ]),
       sub('m-vp', _t('뷰포트'), '🔍', [
+        choice('zoomView', _t('확대 표시'), '▦', () => st().zoomView || 'smooth', v => { st().zoomView = v; App.render(); }, () => [['smooth', _t('부드럽게')], ['pixel', _t('픽셀 그대로')]]),
         sub('m-vpm', 'viewport', '⬚', [
           num('vpw', _t('뷰포트 너비'), '↔', () => F().vpSize().w, v => { F().vpSize().w = Math.max(8, Math.round(v)); F().vpDraft(); }, { step: st().vpStep, min: 8, steps: [10, 40, 100] }),
           num('vph', _t('뷰포트 높이'), '↕', () => F().vpSize().h, v => { F().vpSize().h = Math.max(8, Math.round(v)); F().vpDraft(); }, { step: st().vpStep, min: 8, steps: [10, 40, 100] }),

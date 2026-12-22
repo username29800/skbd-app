@@ -76,11 +76,17 @@
     let s = null; try { s = sources.get(g.src); } catch (e) { s = null; }
     return !s || s.role !== 'attachment';
   };
-  /** draws the segments of st (ctx in canvas coordinates). o: { alpha, scale, layer: 'base' | 'top' (default: both) } */
+  /** draws the segments of st (ctx in canvas coordinates). o: { alpha, scale, layer: 'base' | 'top' (default: both),
+      smooth: 'smooth' (default) | 'pixel' (how a zoomed-in view shows the stretched pixels) } */
   Render.drawState = function (ctx, st, o) {
     o = o || {};
     ctx.save();
     if (o.alpha != null) ctx.globalAlpha = o.alpha;
+    /* segments are stored at the canvas's own resolution, so a zoomed-in view stretches each canvas pixel over several
+       screen pixels: o.smooth 'pixel' shows them as crisp squares, anything else (the default) interpolates them smoothly */
+    const smooth = o.smooth !== 'pixel';
+    ctx.imageSmoothingEnabled = smooth;
+    if (smooth) ctx.imageSmoothingQuality = 'high';
     const order = root.SBHistory.displayOrder(st, (id, g) => Render.isTop(g));
     for (const id of order) {
       const g = st.segs[id];
