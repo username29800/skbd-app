@@ -13,7 +13,7 @@
   };
   const S = SB.S = {
     settings: JSON.parse(JSON.stringify(DEFAULTS)), info: null, canvases: [], cid: null,
-    doc: null, vdoc: null, vdocs: {}, rev: 0, actions: [], syncJSON: null, shown: null,
+    doc: null, vdoc: null, vdocs: {}, vlocal: {}, rev: 0, actions: [], syncJSON: null, shown: null,
     tool: 'draw', sel: [], selWorld: 'main', selVisible: false, objSel: null, premerge: { main: {}, virtual: {} },
     lineSrc: [], lineDst: [], contPts: [], shapePts: [], shapeKind: 'circle', pick: null,
     vp: null, explorer: null, traces: [], geom: false, live: null, ended: false,
@@ -36,7 +36,9 @@
     const vsrc = {};
     for (const cid in S.vdocs) { const v = S.vdocs[cid]; for (const id of liveOf(v)) { const t = R.sources.textOf(id); if (t) vsrc[id] = t; } }
     if (S.vdoc && S.cid) S.vdocs[S.cid] = S.vdoc;
-    return { settings: S.settings, cid: S.cid, vdocs: Object.fromEntries(Object.entries(S.vdocs).map(([k, v]) => [k, v.toJSON ? v.toJSON() : v])), vsrc, pending: { cid: S.cid, rev: S.rev, actions: S.actions }, saved: Date.now() };
+    // vlocal: the virtual segObj files this client downloaded (where it keeps them, its app link): kept by the data
+    // storage model like the rest (browser cache, or the sbml file)
+    return { settings: S.settings, cid: S.cid, vlocal: S.vlocal, vdocs: Object.fromEntries(Object.entries(S.vdocs).map(([k, v]) => [k, v.toJSON ? v.toJSON() : v])), vsrc, pending: { cid: S.cid, rev: S.rev, actions: S.actions }, saved: Date.now() };
   };
   function liveOf(v) { try { return v.liveSources ? Array.from(v.liveSources()) : []; } catch (e) { return []; } }
   App.save = function (now) {
@@ -57,6 +59,7 @@
     if (!d) return;
     S.settings = Object.assign(JSON.parse(JSON.stringify(DEFAULTS)), d.settings || {});
     for (const id in d.vsrc || {}) R.sources.putText(id, d.vsrc[id]);
+    S.vlocal = d.vlocal && typeof d.vlocal === 'object' ? d.vlocal : {};
     S.vdocs = {};
     for (const cid in d.vdocs || {}) S.vdocs[cid] = H.Canvas.fromJSON(d.vdocs[cid], R.sources);
     S.savedPending = d.pending || null;

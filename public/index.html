@@ -2831,7 +2831,7 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
   };
   const S = SB.S = {
     settings: JSON.parse(JSON.stringify(DEFAULTS)), info: null, canvases: [], cid: null,
-    doc: null, vdoc: null, vdocs: {}, rev: 0, actions: [], syncJSON: null, shown: null,
+    doc: null, vdoc: null, vdocs: {}, vlocal: {}, rev: 0, actions: [], syncJSON: null, shown: null,
     tool: 'draw', sel: [], selWorld: 'main', selVisible: false, objSel: null, premerge: { main: {}, virtual: {} },
     lineSrc: [], lineDst: [], contPts: [], shapePts: [], shapeKind: 'circle', pick: null,
     vp: null, explorer: null, traces: [], geom: false, live: null, ended: false,
@@ -2854,7 +2854,9 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
     const vsrc = {};
     for (const cid in S.vdocs) { const v = S.vdocs[cid]; for (const id of liveOf(v)) { const t = R.sources.textOf(id); if (t) vsrc[id] = t; } }
     if (S.vdoc && S.cid) S.vdocs[S.cid] = S.vdoc;
-    return { settings: S.settings, cid: S.cid, vdocs: Object.fromEntries(Object.entries(S.vdocs).map(([k, v]) => [k, v.toJSON ? v.toJSON() : v])), vsrc, pending: { cid: S.cid, rev: S.rev, actions: S.actions }, saved: Date.now() };
+    // vlocal: the virtual segObj files this client downloaded (where it keeps them, its app link): kept by the data
+    // storage model like the rest (browser cache, or the sbml file)
+    return { settings: S.settings, cid: S.cid, vlocal: S.vlocal, vdocs: Object.fromEntries(Object.entries(S.vdocs).map(([k, v]) => [k, v.toJSON ? v.toJSON() : v])), vsrc, pending: { cid: S.cid, rev: S.rev, actions: S.actions }, saved: Date.now() };
   };
   function liveOf(v) { try { return v.liveSources ? Array.from(v.liveSources()) : []; } catch (e) { return []; } }
   App.save = function (now) {
@@ -2875,6 +2877,7 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
     if (!d) return;
     S.settings = Object.assign(JSON.parse(JSON.stringify(DEFAULTS)), d.settings || {});
     for (const id in d.vsrc || {}) R.sources.putText(id, d.vsrc[id]);
+    S.vlocal = d.vlocal && typeof d.vlocal === 'object' ? d.vlocal : {};
     S.vdocs = {};
     for (const cid in d.vdocs || {}) S.vdocs[cid] = H.Canvas.fromJSON(d.vdocs[cid], R.sources);
     S.savedPending = d.pending || null;
@@ -4643,12 +4646,114 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
     const f = await D.choose(_t('가상 segObj (서버에 저장된 파일)'), r.files.map(x => ({ label: x.name, desc: `${x.mime} · ${x.size} B`, value: x }))); if (!f) return;
     await vobjOpen({ canvas: S.cid, id: f.id }, f.name, f.mime);
   };
-  async function vobjOpen(ref, name, mime) {
+  /* virtual segObj: the file stays on the server. Only once this client has downloaded it does it get a local path:
+     where the downloaded copy is, for the preview (read from that copy, not from the server) and for the client's
+     external app (an app link such as vscode://file/{path}). That record (S.vlocal) is client data, kept by the data
+     storage model (browser cache or the sbml file); a file handle the browser can keep goes to the browser cache only. */
+  const vkey = ref => `${ref.canvas}/${ref.id}`;
+  const vhKey = ref => `sb:${Net.inst}:vh:${vkey(ref)}`;
+  const extOf = name => (/\.([a-z0-9]{1,10})$/i.exec(name || '') || [, ''])[1].toLowerCase();
+  F.vobjLocal = ref => S.vlocal[vkey(ref)] || null;
+  function vlocalSet(ref, patch) { S.vlocal[vkey(ref)] = Object.assign({}, S.vlocal[vkey(ref)] || {}, patch); App.save(); return S.vlocal[vkey(ref)]; }
+  /** the server's record of the file (name, size, when it was last uploaded) */
+  async function vobjRecord(ref) { const r = await Net.get(`/canvases/${ref.canvas}/vobj`); return r.files.find(x => x.id === ref.id) || null; }
+  /** downloads the file and records it; where the browser lets the user choose the place, that place is kept */
+  F.vobjDownload = async function (ref, name, mime) {
     const r = await Net.api('GET', `/canvases/${ref.canvas}/vobj/${ref.id}`, undefined, { raw: true });
-    const blob = await r.blob();
-    viewer(name + ' (' + _t('가상 segObj') + ')', previewOf(new Uint8Array(await blob.arrayBuffer()), blob.type && blob.type !== 'application/octet-stream' ? blob.type : mime, name), [
-      h('button', { onclick: () => download(name, blob) }, _t('내려받기 (외부 앱으로 열기)')),
-      h('button', { onclick: async () => { const f = await fileInput(''); if (!f) return; await Net.api('POST', `/canvases/${ref.canvas}/vobj?id=${ref.id}&name=${encodeURIComponent(f.name)}&mime=${encodeURIComponent(f.type || guessMime(f.name))}`, f); toast(_t('파일을 교체했습니다')); } }, _t('파일 교체')),
+    const blob = await r.blob(), rec = await vobjRecord(ref).catch(() => null);
+    let handle = null;
+    if (root.showSaveFilePicker) {
+      try { handle = await root.showSaveFilePicker({ suggestedName: name }); const w = await handle.createWritable(); await w.write(blob); await w.close(); }
+      catch (e) { if (e && e.name === 'AbortError') return null; handle = null; }
+    }
+    if (!handle) download(name, blob);
+    if (handle) await SB.KV.set(vhKey(ref), handle);
+    return vlocalSet(ref, { downloaded: Date.now(), name, mime, size: blob.size, serverAt: rec ? rec.at : null, local: handle ? handle.name : null });
+  };
+  /** the downloaded copy's path, as the user gives it (browsers never tell a page where a file was saved) */
+  F.vobjSetPath = async function (ref) {
+    const l = F.vobjLocal(ref); if (!l || !l.downloaded) { toast(_t('먼저 내려받아야 경로를 지정할 수 있습니다')); return null; }
+    const v = await D.askText(_t('내려받은 파일의 경로 (예: C:\\Users\\나\\Downloads\\{0})', l.name), l.path || '', { keyboard: false, hint: _t('외부 앱 연결에 씁니다. 미리보기는 "로컬 파일 고르기"로 그 파일을 고르면 됩니다') });
+    if (v == null) return null;
+    return vlocalSet(ref, { path: v.trim() || null });
+  };
+  /** points at the downloaded copy on this device (kept where the browser allows: a file handle) */
+  F.vobjPickLocal = async function (ref) {
+    const l = F.vobjLocal(ref); if (!l || !l.downloaded) { toast(_t('먼저 내려받아야 경로를 지정할 수 있습니다')); return null; }
+    let file = null;
+    if (root.showOpenFilePicker) {
+      try { const [hd] = await root.showOpenFilePicker({ multiple: false }); await SB.KV.set(vhKey(ref), hd); file = await hd.getFile(); }
+      catch (e) { if (e && e.name === 'AbortError') return null; }
+    }
+    if (!file) file = await fileInput('');
+    if (!file) return null;
+    vlocalSet(ref, { local: file.name });
+    return file;
+  };
+  /** the downloaded copy's bytes: the kept handle, else the user picks the file now */
+  async function vobjLocalFile(ref) {
+    const hd = await SB.KV.get(vhKey(ref));
+    if (hd && hd.getFile) {
+      try {
+        if (hd.queryPermission && (await hd.queryPermission({ mode: 'read' })) !== 'granted' && (await hd.requestPermission({ mode: 'read' })) !== 'granted') throw new Error('denied');
+        return await hd.getFile();
+      } catch (e) { /* moved, or no permission: pick it */ }
+    }
+    return F.vobjPickLocal(ref);
+  }
+  /** the preview, read from the downloaded copy on this device (the server's file is not fetched for it) */
+  F.vobjPreview = async function (ref, name, mime) {
+    const l = F.vobjLocal(ref); if (!l || !l.downloaded) { toast(_t('먼저 내려받아야 미리보기를 볼 수 있습니다')); return; }
+    const f = await vobjLocalFile(ref); if (!f) return;
+    const bytes = new Uint8Array(await f.arrayBuffer());
+    const note = l.size != null && bytes.length !== l.size ? _t(' · 내려받은 파일과 크기가 다릅니다') : '';
+    viewer(name + ' (' + _t('로컬 사본') + note + ')', previewOf(bytes, f.type || mime, name), [h('button', { onclick: () => F.openSegmentRef(ref, name, mime) }, _t('돌아가기'))]);
+  };
+  /** opens the downloaded copy in an app on this device, through the app's link (vscode://file/{path} and the like);
+      the link is remembered per file type */
+  F.vobjExternal = async function (ref, name) {
+    let l = F.vobjLocal(ref); if (!l || !l.downloaded) { toast(_t('먼저 내려받아야 외부 앱으로 연결할 수 있습니다')); return; }
+    if (!l.path) { l = await F.vobjSetPath(ref); if (!l || !l.path) return; }
+    const ext = extOf(name), links = S.settings.appLinks || (S.settings.appLinks = {});
+    let tpl = l.appLink || links[ext];
+    if (!tpl) {
+      tpl = await D.askText(_t('.{0} 파일을 열 앱의 링크 ({path} 자리에 경로가 들어갑니다)', ext || '?'), '', { keyboard: false, hint: _t('예: vscode://file/{path} · obsidian://open?path={path} · 앱이 등록한 링크 형식을 쓰세요. 비우면 경로만 복사합니다') });
+      if (tpl == null) return;
+      tpl = tpl.trim();
+      if (tpl) { links[ext] = tpl; App.save(); }
+    }
+    if (!tpl || !/^[a-z][a-z0-9+.-]*:/i.test(tpl) || /^(javascript|data|vbscript):/i.test(tpl)) {
+      try { await navigator.clipboard.writeText(l.path); toast(_t('경로를 복사했습니다. 탐색기나 앱에서 붙여 넣으세요')); } catch (e) { toast(l.path, 8000); }
+      return;
+    }
+    const a = h('a', { href: F.vobjAppUrl(tpl, l.path), rel: 'noopener' }); document.body.append(a); a.click(); a.remove(); // the browser asks before it opens the app
+  };
+  /** an app link with the path in it (forward slashes, URL-escaped) */
+  F.vobjAppUrl = (tpl, path) => tpl.split('{path}').join(encodeURI(String(path).replace(/\\/g, '/')).replace(/#/g, '%23').replace(/\?/g, '%3F'));
+  F.vobjForgetLocal = async function (ref) { delete S.vlocal[vkey(ref)]; await SB.KV.del(vhKey(ref)); App.save(); };
+  F.openSegmentRef = (ref, name, mime) => vobjOpen(ref, name, mime);
+  async function vobjOpen(ref, name, mime) {
+    const rec = await vobjRecord(ref).catch(() => null), l = F.vobjLocal(ref);
+    const when = t => t ? new Date(t).toLocaleString() : '-';
+    const rows = [
+      [_t('서버 파일'), rec ? `${rec.mime} · ${rec.size} B · ${when(rec.at)}` : _t('(서버에 없음)')],
+      [_t('내려받음'), l && l.downloaded ? when(l.downloaded) : _t('아직 안 받음')],
+      [_t('로컬 파일'), l && l.local || '-'], [_t('경로'), l && l.path || '-'],
+    ];
+    const stale = l && l.downloaded && rec && l.serverAt && rec.at > l.serverAt;
+    const body = h('div', { style: 'display:flex;flex-direction:column;gap:8px;padding:12px' },
+      h('div', null, _t('가상 segObj는 서버에 저장되어 있습니다. 내려받은 뒤에만 그 사본의 경로를 지정해 미리보기를 보거나 이 기기의 외부 앱으로 열 수 있습니다.')),
+      stale ? h('div', { class: 'err' }, _t('내려받은 뒤 서버 파일이 바뀌었습니다. 다시 내려받으세요')) : null,
+      h('table', null, rows.map(([k, v]) => h('tr', null, h('th', { style: 'text-align:left;padding-right:12px' }, k), h('td', null, v)))));
+    const done = l && l.downloaded;
+    const again = fn => async () => { try { await fn(); } catch (e) { toast(e.message); } vobjOpen(ref, name, mime); };
+    viewer(name + ' (' + _t('가상 segObj') + ')', body, [
+      h('button', { onclick: again(() => F.vobjDownload(ref, name, mime)) }, done ? _t('다시 내려받기') : _t('내려받기')),
+      done ? h('button', { onclick: () => F.vobjPreview(ref, name, mime).catch(e => toast(e.message)) }, _t('미리보기 (로컬 사본)')) : null,
+      done ? h('button', { onclick: again(() => F.vobjPickLocal(ref)) }, _t('로컬 파일 고르기')) : null,
+      done ? h('button', { onclick: again(() => F.vobjSetPath(ref)) }, _t('경로 지정')) : null,
+      done ? h('button', { onclick: () => F.vobjExternal(ref, name).catch(e => toast(e.message)) }, _t('외부 앱으로 열기')) : null,
+      h('button', { onclick: again(async () => { const f = await fileInput(''); if (!f) return; await Net.api('POST', `/canvases/${ref.canvas}/vobj?id=${ref.id}&name=${encodeURIComponent(f.name)}&mime=${encodeURIComponent(f.type || guessMime(f.name))}`, f); toast(_t('파일을 교체했습니다')); }) }, _t('파일 교체')),
     ]);
   }
   function viewer(title, body, buttons) {
