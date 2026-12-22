@@ -157,13 +157,37 @@
     }
     return { x: f.x, y: f.y, r: out };
   }
-  /* scribe (fountain pen): the radius grows with the time the pen is down (log of time) and shrinks with the distance
-     moved (a rational function: 1 / decrease = (d + D) / (R d)); kGrow / kShrink set how fast. 0 <= radius <= R. */
+  /* scribe (fountain pen): the radius grows with the time the pen is down (a logarithm of the time) and shrinks with
+     the distance moved (a rational function: 1 / decrease = (d + D) / (R d)); kGrow / kShrink set how fast.
+     0 <= radius <= R (the brush radius). */
+  const SCRIBE_T = 30, SCRIBE_D = 150;
   function scribeRadius(R, tMs, dist, kGrow, kShrink) {
     const kg = Math.max(0.01, +kGrow || 1), ks = Math.max(0.01, +kShrink || 1);
-    const grow = Math.min(R, R * Math.log(1 + kg * Math.max(0, tMs) / 60) / Math.log(1 + 10));
-    const D = 400 / ks, shrink = R * dist / (dist + D);
+    const grow = Math.min(R, R * Math.log(1 + kg * Math.max(0, tMs) / SCRIBE_T) / Math.log(1 + 10));
+    const D = SCRIBE_D / ks, shrink = R * dist / (dist + D);
     return Math.max(0, Math.min(R, grow - shrink));
+  }
+  /* The scribe radius is not one value for the whole pen stroke. The stroke is the chain of short strokes between the
+     pen's samples, and each one gets its own radius, worked out when it is made at the current pen position: from the
+     time the pen spent and the distance it moved over that new short stroke and the k short strokes just before it in
+     time (default 8). A pause makes the next short strokes thick, a quick move thin, and a long stroke does not thin
+     out for good.
+     pts: [[x, y, ms since pen down], ...] -> radii[i] for the short stroke from pts[i - 1] to pts[i] (radii[0]: the
+     first point alone). */
+  function scribeRadii(pts, R, kGrow, kShrink, k) {
+    k = Math.max(0, Math.round(k == null ? 8 : +k));
+    const n = pts.length, radii = new Array(n).fill(0), len = [0];
+    for (let i = 1; i < n; i++) len.push(Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]));
+    let dist = 0;
+    for (let i = 0; i < n; i++) {
+      // the window: the new short stroke (i) and the k before it (i - k .. i), timed from the point before them
+      dist += len[i];
+      const from = i - k - 1;
+      if (from >= 1) dist -= len[from];
+      const t0 = from >= 0 ? (pts[from][2] || 0) : 0;
+      radii[i] = scribeRadius(R, Math.max(0, (pts[i][2] || 0) - t0), Math.max(0, dist), kGrow, kShrink);
+    }
+    return radii;
   }
   function compose(state, getRaster, bg) {
     const out = bg ? filled(state.w, state.h, bg) : blank(state.w, state.h);
@@ -229,5 +253,5 @@
     let o = 8; for (const c of chunks) { out.set(c, o); o += c.length; }
     return out;
   }
-  return { blank, resize, over, merge, subtract, capture, filled, isEmpty, strokeRaster, samplePath, strokeWeights, softStroke, scribeRadius, compose, encodePNG, deflateRuns, crc32 };
+  return { blank, resize, over, merge, subtract, capture, filled, isEmpty, strokeRaster, samplePath, strokeWeights, softStroke, scribeRadius, scribeRadii, compose, encodePNG, deflateRuns, crc32 };
 });

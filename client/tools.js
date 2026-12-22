@@ -53,6 +53,21 @@
     }
     return out;
   }
+  /** scribe (fountain pen): each short stroke between two pen samples has its own radius (SBRaster.scribeRadii: the
+      time and distance of it and the k before it), drawn as dabs going from the previous short stroke's radius to its */
+  function scribeDraw(g, pts, a, col) {
+    const R0 = Math.max(0.25, +a.r || 1);
+    const radii = root.SBRaster.scribeRadii(pts, R0, a.scribeGrow, a.scribeShrink, a.scribeK == null ? 8 : a.scribeK);
+    g.fillStyle = rgba(col, 1);
+    const dab = (x, y, r) => { if (r <= 0.05) return; g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill(); };
+    if (pts.length === 1) { dab(pts[0][0], pts[0][1], radii[0]); return; }
+    for (let i = 1; i < pts.length; i++) {
+      const p = pts[i - 1], q = pts[i], d = Math.hypot(q[0] - p[0], q[1] - p[1]), r0 = radii[i - 1], r1 = radii[i];
+      const steps = Math.max(1, Math.ceil(d / Math.max(0.5, Math.min(r0, r1, R0) / 3 || 0.5)));
+      for (let s = i === 1 ? 0 : 1; s <= steps; s++) { const f = s / steps; dab(p[0] + (q[0] - p[0]) * f, p[1] + (q[1] - p[1]) * f, r0 + (r1 - r0) * f); }
+    }
+  }
+  Tools.scribeDraw = scribeDraw;
   /** pts: [x, y, ms since pen down]; a: the advas settings -> { r, x, y } */
   Tools.advasRaster = function (pts, a, bgColor) {
     const R0 = Math.max(0.25, +a.r || 1), kind = a.kind || 'flat', col = hex(a.color) || [17, 17, 17], bg = hex(bgColor || '#ffffff') || [255, 255, 255];
@@ -61,6 +76,7 @@
     if (kind === 'soft' || kind === 'soft-pastel') { const s = root.SBRaster.softStroke(pts, R0, col, bg, kind, Math.max(0.5, R0 / 4), Tools.clipRect()); return s.r ? s : NONE; }
     const b = box([pts], R0 + 2); if (!b.w || !b.h) return NONE;
     const { c, g } = surface(b);
+    if (kind === 'scribe') { scribeDraw(g, pts, a, col); return { r: R.rasterOf(c), x: b.x, y: b.y }; }
     const dabs = pts.length === 1 ? [pts[0].concat([0])] : resample(pts, Math.max(0.5, R0 / 3));
     const colors = String(a.colors || '').split(/[,\s]+/).map(hex).filter(Boolean);
     let order = colors.map((_, i) => i), seg = -1;
@@ -74,16 +90,9 @@
       const i = a.shuffle ? order[0] : k % colors.length, j = a.shuffle ? order[1] : (k + 1) % colors.length;
       return lerp(colors[i], colors[j], f);
     };
-    let moved = 0;
     for (let i = 0; i < dabs.length; i++) {
-      const [x, y, t, d] = dabs[i];
+      const [x, y, , d] = dabs[i];
       let r = R0;
-      if (kind === 'scribe') { // fountain pen: grows with the time the pen is down (log), shrinks with the distance moved (rational)
-        moved = d;
-        r = root.SBRaster.scribeRadius(R0, t || 0, moved, a.scribeGrow, a.scribeShrink);
-        if (r <= 0.05) continue;
-        g.fillStyle = rgba(col, 1); g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill(); continue;
-      }
       if (kind === 'scratch') { g.fillStyle = rgba(scratchColor(d), 1); g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill(); continue; }
       const grad = g.createRadialGradient(x, y, 0, x, y, r);
       grad.addColorStop(0, rgba(col, 1)); grad.addColorStop(1, rgba(col, 0)); // soft-alpha (dabs along the stroke)
@@ -213,6 +222,7 @@
       path(g, pts, t === 'erase' ? st.eraser.rOut : st.modify.rErase);
       if (t === 'erase') return;
     }
+    if (t === 'brush' && st.advas.kind === 'scribe') { scribeDraw(g, pts, st.advas, hex(st.advas.color) || [17, 17, 17]); return; } // the radii as they will be
     const col = t === 'brush' ? st.advas.color : st.brush.color, r = t === 'brush' ? st.advas.r : t === 'modify' ? st.modify.rDraw : st.brush.rOut;
     g.strokeStyle = g.fillStyle = col; path(g, pts, r);
     if (t === 'draw' && st.brush.rIn > 0) { g.globalCompositeOperation = 'destination-out'; path(g, pts, st.brush.rIn); g.globalCompositeOperation = 'source-over'; }

@@ -114,6 +114,26 @@ test('scribe radius: grows with time (log), shrinks with distance (rational), co
   assert.ok(r(600, 1e9) < 0.001);
 });
 
+test('scribe radius per short stroke: the new one and the k before it, not the whole stroke', () => {
+  // 16 ms between samples: slow (2 px), then fast (20 px), then slow again
+  const pts = []; let t = 0, x = 0;
+  for (let i = 0; i < 40; i++) { pts.push([x, 0, t]); t += 16; x += i < 10 ? 2 : i < 20 ? 20 : 2; }
+  const r = R.scribeRadii(pts, 10, 1, 1, 8);
+  assert.strictEqual(r.length, pts.length); assert.strictEqual(r[0], 0, 'from 0 at pen down');
+  assert.ok(r.every(v => v >= 0 && v <= 10), 'between 0 and the brush radius');
+  assert.ok(r[19] < r[9], 'the quick part is thinner');
+  assert.ok(r[39] > r[19] + 2, 'and it thickens again once slow: a long stroke does not thin out for good');
+  // the whole-stroke reckoning would keep thinning: the distance only grows
+  assert.ok(r[39] > R.scribeRadius(10, pts[39][2], 2 * 20 + 20 * 10, 1, 1));
+  // a pause (a long gap before the next sample) makes the next short strokes thick
+  const p2 = [[0, 0, 0], [2, 0, 16], [4, 0, 32], [6, 0, 2000], [8, 0, 2016]];
+  assert.ok(R.scribeRadii(p2, 10, 1, 1, 8)[3] > 9);
+  // k: how many short strokes before the new one count (0: the new one alone)
+  const k0 = R.scribeRadii(pts, 10, 1, 1, 0), k20 = R.scribeRadii(pts, 10, 1, 1, 20);
+  assert.ok(k0[30] !== k20[30]);
+  assert.deepStrictEqual(R.scribeRadii(pts, 10, 1, 1), r, 'k is 8 by default');
+});
+
 test('display order: segObj segments always on top, their own order kept; ORD still orders within each group', () => {
   const st = { order: ['a', 'o1', 'b', 'o2', 'c'], segs: { a: {}, o1: { k: 'o' }, b: {}, o2: { k: 'o' }, c: {} } };
   const top = (id, g) => g.k === 'o';
