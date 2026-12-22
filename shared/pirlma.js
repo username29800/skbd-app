@@ -28,6 +28,14 @@
  *                            character, or the words); (2) reward: a like / dislike strengthens or weakens what it
  *                            put out lately and the state it was in. Both change only the output stage's last layer and
  *                            the interpreter net; everything else still changes only by itself.
+ *   experimental options   = off unless the root turns them on (each changes how it learns, not the spec's parts):
+ *                            deep learning: the prediction error also goes back through the interpreter net and the
+ *                            input stage over the last steps (backpropagation through time), so what it keeps from
+ *                            earlier units is shaped by the text; its own changes (T0/T1) still go on as well.
+ *                            learnt word vectors (64..128): each word gets its own vector that moves as it learns
+ *                            (instead of a fixed one), and the words are told apart by a softmax over the vocabulary.
+ *                            word order (sentence unit): the next sentence is predicted a word at a time, each word
+ *                            from the sentence's query and the word before it, and it speaks a sentence the same way.
  * C1 is a goal and is not claimed. C3d is deprecated and not built. */
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory();
@@ -36,6 +44,7 @@
   'use strict';
   const D = 24, H = 48, T = 4, MAX_ITEMS = 64, FIRST_ITEMS = 8, OUT_KEEP = 4000;
   const UNITS = ['char', 'word', 'sentence'], UNIT_DEFAULT = 'word', G_DEFAULT = 24, G_MIN = 8, G_MAX = 256, VOCAB_MAX = 2000, RECENT = 16;
+  const WD_MIN = 64, WD_MAX = 128, DEEP_K = 8, NEG = 63, WORD_SCALE = 8;
   const UNIT_TICKS = { char: 1, word: 8, sentence: 48 }, SENTENCE_WORDS = 12;
   const WORD_END = /[\s.,?!~;:()\[\]{}"'`·…-]/, SENTENCE_END = /[.?!\n]/;
   const CHARS = Array.from(new Set(Array.from(' .,?!~-가나다라마바사아자차카타파하거너더러머버서어저처커터퍼허고노도로모보소오조초코토포호구누두루무부수우주추쿠투푸후기니디리미비시이지치키티피히는을를의에은와과도abcdefghijklmnopqrstuvwxyz0123456789')));
@@ -67,6 +76,8 @@
   const cos = (a, b) => { let d = 0, na = 0, nb = 0; for (let i = 0; i < a.length; i++) { d += a[i] * b[i]; na += a[i] * a[i]; nb += b[i] * b[i]; } return d / (Math.sqrt(na * nb) || 1); };
   const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
   const round = v => Array.from(v); // float32 values as they are: a saved state goes on exactly where it stopped
+  const dot = (a, b) => { let d = 0; for (let i = 0; i < a.length; i++) d += a[i] * b[i]; return d; };
+  function clipNorm(v, m) { let n = 0; for (const x of v) n += x * x; n = Math.sqrt(n); if (n > m) for (let i = 0; i < v.length; i++) v[i] *= m / n; return v; }
 
   /* a small tanh network. adapt() is its only learning: no labels, a Hebbian change of the last layer led by a
      modulation vector (out-sized) and a signed rate, with the rows kept bounded */
@@ -107,6 +118,26 @@
         const e = err[j - from] * lr; if (!e) continue;
         let norm = 0;
         for (let i = 0; i <= n; i++) { const k = j * (n + 1) + i; w[k] += e * (i < n ? a[i] : 1); norm += w[k] * w[k]; }
+        norm = Math.sqrt(norm); if (norm > 3) for (let i = 0; i <= n; i++) w[j * (n + 1) + i] *= 3 / norm;
+      }
+    }
+    /** backpropagation (the deep learning option): layer l's output delta -> its input gradient, with the weight
+        change summed into gW (when given), all on the weights as they are now */
+    backLayer(l, delta, input, gW) {
+      const n = this.sizes[l], m = this.sizes[l + 1], w = this.W[l], g = new Float32Array(n);
+      for (let j = 0; j < m; j++) {
+        const d = delta[j]; if (!d) continue; const row = j * (n + 1);
+        for (let i = 0; i < n; i++) { g[i] += w[row + i] * d; if (gW) gW[row + i] += d * input[i]; }
+        if (gW) gW[row + n] += d;
+      }
+      return g;
+    }
+    /** a summed change into layer l, with the rows kept bounded as learn() keeps them */
+    applyGrad(l, gW, lr) {
+      const n = this.sizes[l], m = this.sizes[l + 1], w = this.W[l];
+      for (let j = 0; j < m; j++) {
+        let norm = 0;
+        for (let i = 0; i <= n; i++) { const k = j * (n + 1) + i; w[k] += lr * gW[k]; norm += w[k] * w[k]; }
         norm = Math.sqrt(norm); if (norm > 3) for (let i = 0; i <= n; i++) w[j * (n + 1) + i] *= 3 / norm;
       }
     }
@@ -207,6 +238,7 @@
       this.rng = rng(seed); this.tick = 0; this.seq = 0; this.out = []; this.inbox = []; this.env = new Float32Array(D);
       this.unit = UNIT_DEFAULT; this.G = G_DEFAULT; this.vocab = new Map(); this.echo = null; this.acc = newAcc(); this.pred = null;
       this.recent = []; this.lastReward = null; this.learnt = 0;
+      this.deep = false; this.hist = []; this.lex = null; this.order = null; this._words = null; this._fix = new Map();
       this.interp = new Interpreter(this.rng, this.G);
       this.items = []; this.nextId = 0;
       for (let i = 0; i < FIRST_ITEMS; i++) this.spawn(Array.from({ length: D }, () => this.rng.next() * 2 - 1));
@@ -224,8 +256,32 @@
       if (!(g >= G_MIN && g <= G_MAX)) throw new Error(`input size: ${G_MIN}..${G_MAX}`);
       if (g === this.G) return;
       this.interp.inStage.resizeInputs(2 * D, this.G, g, this.rng);
-      this.G = g; this.echo = null;
+      this.G = g; this.echo = null; this.hist = [];
     }
+    /** experimental option: the prediction error goes back through the interpreter over the last steps too */
+    setDeep(on) { on = !!on; if (on !== this.deep) { this.deep = on; this.hist = []; } }
+    /** experimental option: learnt word vectors of n dimensions (64..128), or 0 for the fixed ones. A new size starts
+        the vectors (and the word order) over */
+    setWordDim(n) {
+      n = Math.round(+n) || 0;
+      if (n && !(n >= WD_MIN && n <= WD_MAX)) throw new Error(`word vector size: 0 or ${WD_MIN}..${WD_MAX}`);
+      if (this.wordDim() === n) return;
+      this.lex = n ? { size: n, vec: new Map(), head: new Net([this.interp.outStage.sizes[1], n], this.rng) } : null;
+      if (this.order) this.order = new Float32Array(this.qd() * this.qd());
+      this.pred = null; this.recent = [];
+    }
+    /** experimental option (sentence unit): the next sentence predicted, and spoken, a word at a time */
+    setOrder(on) { on = !!on; if (on !== !!this.order) this.order = on ? new Float32Array(this.qd() * this.qd()) : null; }
+    wordDim() { return this.lex ? this.lex.size : 0; }
+    /** the size of the word space the query lives in */
+    qd() { return this.lex ? this.lex.size : D; }
+    /** a word's output vector: its learnt one, or the fixed one */
+    wvec(w) {
+      const m = this.lex ? this.lex.vec : this._fix;
+      let e = m.get(w); if (!e) { e = embedN('o:' + w, this.qd()); m.set(w, e); }
+      return e;
+    }
+    words() { return this._words || (this._words = Array.from(this.vocab.keys())); }
     /** one unit off the inbox: a character, or up to (and with) the end of a word / sentence, or what is left */
     take() {
       const b = this.inbox;
@@ -237,22 +293,105 @@
       return t;
     }
     learnWords(ws) {
-      for (const w of ws) this.vocab.set(w, (this.vocab.get(w) || 0) + 1);
-      while (this.vocab.size > VOCAB_MAX) { let lo = null, ln = Infinity; for (const [w, n] of this.vocab) if (n < ln) { ln = n; lo = w; } this.vocab.delete(lo); }
+      for (const w of ws) { if (!this.vocab.has(w)) this._words = null; this.vocab.set(w, (this.vocab.get(w) || 0) + 1); }
+      while (this.vocab.size > VOCAB_MAX) {
+        let lo = null, ln = Infinity; for (const [w, n] of this.vocab) if (n < ln) { ln = n; lo = w; }
+        this.vocab.delete(lo); this._fix.delete(lo); if (this.lex) this.lex.vec.delete(lo); this._words = null;
+      }
     }
     /** learning (1): the last step's output predicted what came in now: the character, or the unit's words */
     predictLearn(text) {
       const p = this.pred; if (!p) return;
+      let gA = null; // deep learning: the error at the output stage's hidden layer, to go back from there
       if (this.unit === 'char') {
         const i = CHARS.indexOf(text); if (i < 0) return;
-        this.interp.outStage.learn(0, A, p.probs.map((q, j) => (j === i ? 1 : 0) - q), 0.05, p.a);
+        const err = p.probs.map((q, j) => (j === i ? 1 : 0) - q);
+        if (this.deep) gA = this.outGrad(0, err, p);
+        this.interp.outStage.learn(0, A, err, 0.05, p.a);
       } else {
-        const ws = wordsOf(text); if (!ws.length) return;
-        const t = new Float32Array(D); for (const w of ws) { const e = embedN('o:' + w, D); for (let i = 0; i < D; i++) t[i] += e[i]; }
-        normalize(t);
-        this.interp.outStage.learn(O_QUERY, O_QUERY + D, Array.from(t, (x, i) => x - p.query[i]), 0.05, p.a);
+        const all = wordsOf(text); if (!all.length) return;
+        let dq;
+        if (this.order && this.unit === 'sentence') { // a word at a time: each from the query and the word before it
+          const ws = all.filter(w => this.vocab.has(w)).slice(0, 2 * SENTENCE_WORDS); if (!ws.length) return;
+          const n = this.qd(), M = this.order, gM = new Float32Array(n * n); dq = new Float32Array(n);
+          let prev = null;
+          for (const w of ws) {
+            const g = this.wordGrad(this.orderQuery(p.query, prev), w);
+            for (let i = 0; i < n; i++) dq[i] += g[i] / ws.length;
+            if (prev) { const e = this.wvec(prev); for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) gM[i * n + j] += g[i] * e[j]; }
+            prev = w;
+          }
+          for (let i = 0; i < n; i++) { let norm = 0; for (let j = 0; j < n; j++) { const k = i * n + j; M[k] += 0.05 * gM[k]; norm += M[k] * M[k]; } norm = Math.sqrt(norm); if (norm > 3) for (let j = 0; j < n; j++) M[i * n + j] *= 3 / norm; }
+        } else if (this.lex) { // learnt vectors: told apart by a softmax; a sentence's words are each a target
+          const ws = all.filter(w => this.vocab.has(w)); if (!ws.length) return;
+          dq = new Float32Array(this.qd());
+          for (const w of ws) { const g = this.wordGrad(p.query, w); for (let i = 0; i < dq.length; i++) dq[i] += g[i] / ws.length; }
+        } else { // as it always was: toward the words' summed fixed vector
+          const t = new Float32Array(D); for (const w of all) { const e = embedN('o:' + w, D); for (let i = 0; i < D; i++) t[i] += e[i]; }
+          normalize(t); dq = Float32Array.from(t, (x, i) => x - p.query[i]);
+        }
+        if (this.lex) { if (this.deep) gA = this.headGrad(dq, p); this.lex.head.learn(0, this.lex.size, dq, 0.05, p.a); }
+        else { if (this.deep) gA = this.outGrad(O_QUERY, dq, p); this.interp.outStage.learn(O_QUERY, O_QUERY + D, dq, 0.05, p.a); }
       }
+      if (gA) this.deepLearn(gA);
       this.learnt++;
+    }
+    /** the softmax over words (the true one against up to NEG others drawn from the vocabulary) for a query and the word
+        that came: -> the change the query should make. Learnt vectors move too: the true one toward the query, the others
+        away by how likely they were */
+    wordGrad(q, w) {
+      const list = this.words(), qn = normalize(Float32Array.from(q));
+      let cand;
+      if (list.length <= NEG + 1) cand = list;
+      else { cand = [w]; for (let i = 0; i < NEG; i++) { const x = list[Math.floor(this.rng.next() * list.length)]; if (x !== w) cand.push(x); } }
+      const E = cand.map(x => this.wvec(x)), pr = softmax(E.map(e => dot(qn, e)), WORD_SCALE), y = cand.indexOf(w), g = new Float32Array(q.length);
+      for (let k = 0; k < E.length; k++) { const c = (k === y ? 1 : 0) - pr[k]; for (let i = 0; i < g.length; i++) g[i] += c * E[k][i]; }
+      if (this.lex) for (let k = 0; k < E.length; k++) {
+        const c = (k === y ? 1 : 0) - pr[k]; if (Math.abs(c) < 1e-4) continue;
+        const e = E[k]; for (let i = 0; i < e.length; i++) e[i] += 0.05 * c * qn[i]; normalize(e);
+      }
+      return g;
+    }
+    /** word order: the query for the next word of a sentence, after the word before it */
+    orderQuery(q0, prev) {
+      if (!this.order || !prev || !this.vocab.has(prev)) return q0;
+      const n = q0.length, M = this.order, e = this.wvec(prev), q = Float32Array.from(q0);
+      for (let i = 0; i < n; i++) { let s = 0; for (let j = 0; j < n; j++) s += M[i * n + j] * e[j]; q[i] += s; }
+      return q;
+    }
+    /** deep learning: an error on rows from.. of the output stage -> the error at its hidden layer */
+    outGrad(from, err, p) {
+      if (!p.y) return null;
+      const net = this.interp.outStage, n = net.sizes[1], w = net.W[1], g = new Float32Array(n);
+      for (let r = 0; r < err.length; r++) { const j = from + r, d = err[r] * (1 - p.y[j] * p.y[j]); for (let i = 0; i < n; i++) g[i] += w[j * (n + 1) + i] * d; }
+      return clipNorm(g, 1);
+    }
+    /** the same through the word head (learnt vectors) */
+    headGrad(dq, p) {
+      const net = this.lex.head, n = net.sizes[0], w = net.W[0], g = new Float32Array(n);
+      for (let j = 0; j < dq.length; j++) { const d = dq[j] * (1 - p.query[j] * p.query[j]); for (let i = 0; i < n; i++) g[i] += w[j * (n + 1) + i] * d; }
+      return clipNorm(g, 1);
+    }
+    /** deep learning: the error at the output stage's hidden layer goes back through its first layer, then through the
+        interpreter net and the input stage step by step over the kept steps (truncated backpropagation through time) */
+    deepLearn(gA) {
+      const hist = this.hist; if (!hist.length) return;
+      const I = this.interp, lr = 0.01, last = hist[hist.length - 1];
+      const gO = new Float32Array(I.outStage.W[0].length), gC = new Float32Array(I.core.W[0].length);
+      const gI0 = new Float32Array(I.inStage.W[0].length), gI1 = new Float32Array(I.inStage.W[1].length);
+      const a = last.outA[1];
+      let gh = I.outStage.backLayer(0, Float32Array.from(gA, (g, j) => g * (1 - a[j] * a[j])), last.outA[0], gO);
+      const off = 2 * D + this.G;
+      for (let k = hist.length - 1; k >= 0; k--) {
+        const e = hist[k]; clipNorm(gh, 1);
+        const hk = e.coreA[1];
+        const gc = I.core.backLayer(0, Float32Array.from(gh, (g, j) => g * (1 - hk[j] * hk[j])), e.coreA[0], gC);
+        const x = e.inA[2], a1 = e.inA[1];
+        const g1 = I.inStage.backLayer(1, Float32Array.from(gc.subarray(0, D), (g, j) => g * (1 - x[j] * x[j])), a1, gI1);
+        const gin = I.inStage.backLayer(0, Float32Array.from(g1, (g, j) => g * (1 - a1[j] * a1[j])), e.inA[0], gI0);
+        gh = gc.slice(D); for (let i = 0; i < H; i++) gh[i] += gin[off + i];
+      }
+      I.outStage.applyGrad(0, gO, lr); I.core.applyGrad(0, gC, lr); I.inStage.applyGrad(1, gI1, lr); I.inStage.applyGrad(0, gI0, lr);
     }
     /** learning (2): a like (+1) or a dislike (-1) for what it put out lately and the state it was in */
     reward(r) {
@@ -261,15 +400,19 @@
       this.recent.forEach((x, k) => {
         const lr = 0.04 * Math.pow(0.85, n - 1 - k);
         if (x.k === 'c') this.interp.outStage.learn(0, A, x.probs.map((q, j) => r * ((j === x.i ? 1 : 0) - q)), lr, x.a);
-        else { const e = embedN('o:' + x.w, D); this.interp.outStage.learn(O_QUERY, O_QUERY + D, Array.from(e, (v, i) => r * (v - x.query[i])), lr, x.a); }
+        else {
+          if (this.lex && !this.vocab.has(x.w)) return;
+          const e = this.wvec(x.w), err = Array.from(e, (v, i) => r * (v - x.query[i]));
+          if (this.lex) this.lex.head.learn(0, this.lex.size, err, lr, x.a); else this.interp.outStage.learn(O_QUERY, O_QUERY + D, err, lr, x.a);
+        }
       });
       this.interp.core.adapt(this.interp.h, 0.02 * r);
       this.lastReward = { value: r, tick: this.tick, outputs: n };
       return n;
     }
     pickWord(query) {
-      const ws = Array.from(this.vocab.keys()), t = this.interp.params.temperature;
-      const p = softmax(ws.map(w => cos(query, embedN('o:' + w, D))), 8 / t);
+      const ws = this.words(), t = this.interp.params.temperature;
+      const p = softmax(ws.map(w => cos(query, this.wvec(w))), WORD_SCALE / t);
       let s = this.rng.next();
       for (let i = 0; i < p.length; i++) { s -= p[i]; if (s <= 0) return ws[i]; }
       return ws[ws.length - 1];
@@ -285,9 +428,12 @@
       if (this.echo) { for (let i = 0; i < this.G; i++) inp[i] += this.echo[i] * 0.7; this.echo = null; } // C4: its own last unit, read again
       const item = this.items[this.cursor] || this.items[0];
       const o = this.interp.interpret(item.v, env, inp);
+      const I = this.interp, rec = this.deep ? { inA: I.inStage.acts.slice(), coreA: I.core.acts.slice(), outA: I.outStage.acts.slice() } : null;
+      const query = this.lex ? this.lex.head.forward(I.outStage.lastInput()) : o.query;
       if (got) this.predictLearn(got);
+      if (rec) { this.hist.push(rec); if (this.hist.length > DEEP_K) this.hist.shift(); }
       const probs = softmax(o.logits, 4 / this.interp.params.temperature);
-      this.pred = { a: this.interp.outStage.lastInput(), probs, query: Float32Array.from(o.query) };
+      this.pred = { a: this.interp.outStage.lastInput(), probs, query: Float32Array.from(query), y: this.deep ? Float32Array.from(I.outStage.acts[I.outStage.acts.length - 1]) : null };
       const acc = this.acc; for (let i = 0; i < H; i++) acc.h[i] += o.h[i]; for (let i = 0; i < T; i++) acc.cmd[i] += o.cmd[i]; acc.n++; acc.ticks++;
       let emitted = null;
       if (this.interp.gateOpen(o.gate)) {
@@ -295,7 +441,7 @@
           const i = this.sampleIndex(probs); emitted = CHARS[i]; this.emit(emitted);
           this.remember({ k: 'c', i, probs, a: this.pred.a });
         } else {
-          emitted = this.pickWord(o.query); this.emit((acc.out.length || this.unit === 'word' ? ' ' : '') + emitted);
+          emitted = this.pickWord(this.unit === 'sentence' ? this.orderQuery(this.pred.query, acc.out[acc.out.length - 1]) : this.pred.query); this.emit((acc.out.length || this.unit === 'word' ? ' ' : '') + emitted);
           this.remember({ k: 'w', w: emitted, query: this.pred.query, a: this.pred.a });
         }
         acc.out.push(emitted);
@@ -331,19 +477,27 @@
     /** what the output device shows: the text after seq `since` (at most the kept tail) */
     status(since) {
       const n = Math.max(0, Math.min(this.out.length, this.seq - (since || 0)));
-      return { tick: this.tick, seq: this.seq, text: this.out.slice(this.out.length - n).join(''), items: this.items.length, maxItems: MAX_ITEMS, cursor: (this.items[this.cursor] || {}).id, color: this.color, params: Object.assign({}, this.interp.params), inbox: this.inbox.length, unit: this.unit, inputSize: this.G, vocab: this.vocab.size, learnt: this.learnt, lastReward: this.lastReward };
+      return { tick: this.tick, seq: this.seq, text: this.out.slice(this.out.length - n).join(''), items: this.items.length, maxItems: MAX_ITEMS, cursor: (this.items[this.cursor] || {}).id, color: this.color, params: Object.assign({}, this.interp.params), inbox: this.inbox.length, unit: this.unit, inputSize: this.G, vocab: this.vocab.size, learnt: this.learnt, lastReward: this.lastReward, deep: this.deep, wordDim: this.wordDim(), order: !!this.order };
     }
     toJSON() {
-      return { v: 2, seed: this.rng.s, tick: this.tick, seq: this.seq, out: this.out.join(''), inbox: this.inbox.join(''), env: round(this.env), interp: this.interp.toJSON(), items: this.items.map(i => i.toJSON()), nextId: this.nextId, cursor: this.cursor, color: this.color,
+      const arrs = e => ({ inA: e.inA.map(round), coreA: e.coreA.map(round), outA: e.outA.map(round) });
+      return { v: 3, seed: this.rng.s, tick: this.tick, seq: this.seq, out: this.out.join(''), inbox: this.inbox.join(''), env: round(this.env), interp: this.interp.toJSON(), items: this.items.map(i => i.toJSON()), nextId: this.nextId, cursor: this.cursor, color: this.color,
         unit: this.unit, G: this.G, vocab: Array.from(this.vocab), echo: this.echo && round(this.echo), learnt: this.learnt, lastReward: this.lastReward,
         acc: { h: round(this.acc.h), cmd: this.acc.cmd, n: this.acc.n, out: this.acc.out, ticks: this.acc.ticks },
-        pred: this.pred && { a: round(this.pred.a), probs: this.pred.probs, query: round(this.pred.query) } };
+        pred: this.pred && { a: round(this.pred.a), probs: this.pred.probs, query: round(this.pred.query), y: this.pred.y && round(this.pred.y) },
+        deep: this.deep, hist: this.deep ? this.hist.map(arrs) : [], order: this.order && round(this.order),
+        lex: this.lex && { size: this.lex.size, head: this.lex.head.toJSON(), vec: Array.from(this.lex.vec, ([w, v]) => [w, round(v)]) } };
     }
     static from(o) {
       const p = new Pirlma();
       p.rng = rng(0); p.rng.s = o.seed >>> 0; p.tick = o.tick; p.seq = o.seq; p.out = Array.from(o.out || ''); p.inbox = Array.from(o.inbox || '');
       p.env = Float32Array.from(o.env); p.interp = Interpreter.from(o.interp); p.items = o.items.map(Item.from); p.nextId = o.nextId; p.cursor = o.cursor || 0; p.color = o.color || [128, 128, 128];
       p.recent = []; p.lastReward = o.lastReward || null; p.learnt = o.learnt || 0;
+      // the experimental options (none in a state from before them: they stay off)
+      const f32s = a => a.map(x => Float32Array.from(x));
+      p.deep = !!o.deep; p.hist = Array.isArray(o.hist) ? o.hist.map(e => ({ inA: f32s(e.inA), coreA: f32s(e.coreA), outA: f32s(e.outA) })) : [];
+      p.order = o.order ? Float32Array.from(o.order) : null; p._words = null; p._fix = new Map();
+      p.lex = o.lex ? { size: o.lex.size, head: Net.from(o.lex.head), vec: new Map((o.lex.vec || []).map(([w, v]) => [w, Float32Array.from(v)])) } : null;
       if (!(o.v >= 2)) { // a state from before loop units: the input block and the new outputs are added
         p.interp.inStage.resizeInputs(2 * D, 0, G_DEFAULT, p.rng);
         p.interp.outStage.addOutputs(O_SIZE - p.interp.outStage.sizes[p.interp.outStage.sizes.length - 1], p.rng);
@@ -352,7 +506,8 @@
       }
       p.unit = o.unit; p.G = o.G; p.vocab = new Map(o.vocab || []); p.echo = o.echo ? Float32Array.from(o.echo) : null;
       p.acc = o.acc ? { h: Float32Array.from(o.acc.h), cmd: o.acc.cmd.slice(), n: o.acc.n, out: o.acc.out.slice(), ticks: o.acc.ticks } : newAcc();
-      p.pred = o.pred ? { a: Float32Array.from(o.pred.a), probs: o.pred.probs.slice(), query: Float32Array.from(o.pred.query) } : null;
+      p.pred = o.pred ? { a: Float32Array.from(o.pred.a), probs: o.pred.probs.slice(), query: Float32Array.from(o.pred.query), y: o.pred.y ? Float32Array.from(o.pred.y) : null } : null;
+      if (p.lex) for (const w of Array.from(p.lex.vec.keys())) if (!p.vocab.has(w)) p.lex.vec.delete(w);
       return p;
     }
   }
@@ -366,10 +521,19 @@
     if (I.inStage.sizes[0] !== 2 * D + g + H || last(I.inStage) !== D || I.core.sizes[0] !== D + H || last(I.core) !== H || I.outStage.sizes[0] !== H || last(I.outStage) !== O_SIZE || last(I.ext.color) !== 3) throw new Error('bad interpreter shape');
     if (![I.inStage, I.core, I.outStage, I.ext.color].every(okNet)) throw new Error('bad interpreter weights');
     if (p.items.length > MAX_ITEMS || !p.items.every(it => it.v.length === D && it.net.sizes[0] === H + D && last(it.net) === D && okNet(it.net))) throw new Error('bad items');
+    const qd = p.qd(), fin = v => v.every(Number.isFinite);
+    if (p.lex && (!(p.lex.size >= WD_MIN && p.lex.size <= WD_MAX) || p.lex.head.sizes.length !== 2 || p.lex.head.sizes[0] !== I.outStage.sizes[1] || last(p.lex.head) !== p.lex.size || !okNet(p.lex.head) ||
+      !Array.from(p.lex.vec.values()).every(v => v.length === p.lex.size && fin(v)))) throw new Error('bad word vectors');
+    if (p.order && (p.order.length !== qd * qd || !fin(p.order))) throw new Error('bad word order');
+    if (p.pred && (p.pred.query.length !== qd || p.pred.a.length !== I.outStage.sizes[1] || (p.pred.y && p.pred.y.length !== O_SIZE))) throw new Error('bad prediction');
+    const okRec = e => e.inA.length === 3 && e.inA[0].length === I.inStage.sizes[0] && e.inA[1].length === I.inStage.sizes[1] && e.inA[2].length === D &&
+      e.coreA.length === 2 && e.coreA[0].length === D + H && e.coreA[1].length === H && e.outA.length === 3 && e.outA[0].length === H && e.outA[1].length === I.outStage.sizes[1] && e.outA[2].length === O_SIZE &&
+      [].concat(e.inA, e.coreA, e.outA).every(fin);
+    if (p.hist.length > DEEP_K || !p.hist.every(okRec)) p.hist = [];
     if (p.cursor >= p.items.length) p.cursor = 0;
     const trial = Pirlma.from(JSON.parse(JSON.stringify(p)));
     for (let i = 0; i < 5; i++) trial.step();
     return p;
   }
-  return { Pirlma, load, Net, Item, Interpreter, embed, embedN, unitVec, wordsOf, CHARS, D, H, T, MAX_ITEMS, UNITS, UNIT_DEFAULT, G_MIN, G_MAX, G_DEFAULT, VOCAB_MAX };
+  return { Pirlma, load, Net, Item, Interpreter, embed, embedN, unitVec, wordsOf, CHARS, D, H, T, MAX_ITEMS, UNITS, UNIT_DEFAULT, G_MIN, G_MAX, G_DEFAULT, VOCAB_MAX, WD_MIN, WD_MAX };
 });

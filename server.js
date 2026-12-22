@@ -344,7 +344,7 @@ function createApp(o) {
       if (who !== ROOT) err(403, 'only the root changes how pirlma runs', 'root-only');
       if (!pirlma.enabled) err(403, 'pirlma is turned off', 'pirlma-off');
       const b = await json(req, SMALL_BODY);
-      try { if (b.unit != null) pirlma.setUnit(String(b.unit)); if (b.inputSize != null) pirlma.setInputSize(b.inputSize); } catch (e) { err(400, e.message, 'pirlma-setting'); }
+      try { if (b.unit != null) pirlma.setUnit(String(b.unit)); if (b.inputSize != null) pirlma.setInputSize(b.inputSize); pirlma.setOptions(b); } catch (e) { err(400, e.message, 'pirlma-setting'); }
       return send(res, 200, pirlma.status(0));
     }
     if (route('POST', ['pirlma', 'reset'])) {

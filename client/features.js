@@ -1198,7 +1198,18 @@
     const isRoot = SB.Net.inst === 'root';
     const unitSel = h('select', { disabled: !isRoot }, [['char', _t('글자')], ['word', _t('단어')], ['sentence', _t('문장')]].map(([v, l]) => h('option', { value: v }, l)));
     const sizeIn = h('input', { type: 'number', min: 8, max: 256, step: 8, style: 'width:80px', disabled: !isRoot, title: _t('입력 벡터 크기: 글자·단어·문장 하나를 담는 벡터의 차원 (8~256)') });
-    const setting = async b => { try { const r = await Net.post('/pirlma/settings', b); unitSel.value = r.unit; sizeIn.value = r.inputSize; } catch (e) { toast(e.message); } };
+    // the experimental learning options (off unless the root turns them on)
+    const deepBox = h('input', { type: 'checkbox', disabled: !isRoot });
+    const dimSel = h('select', { disabled: !isRoot, title: _t('단어 벡터: 고정(24차원) 또는 학습하면서 바뀌는 벡터(64~128차원)') }, [[0, _t('고정')], [64, _t('학습 64')], [96, _t('학습 96')], [128, _t('학습 128')]].map(([v, l]) => h('option', { value: v }, l)));
+    const orderBox = h('input', { type: 'checkbox', disabled: !isRoot });
+    const showOpts = r => { deepBox.checked = !!r.deep; dimSel.value = String(r.wordDim || 0); dimSel.dataset.cur = String(r.wordDim || 0); orderBox.checked = !!r.order; };
+    const setting = async b => { try { const r = await Net.post('/pirlma/settings', b); unitSel.value = r.unit; sizeIn.value = r.inputSize; showOpts(r); } catch (e) { toast(e.message); } };
+    deepBox.addEventListener('change', () => setting({ deep: deepBox.checked }));
+    orderBox.addEventListener('change', () => setting({ order: orderBox.checked }));
+    dimSel.addEventListener('change', async () => {
+      if (+dimSel.dataset.cur && !await D.confirm(_t('단어 벡터 바꾸기'), _t('지금까지 학습한 단어 벡터와 단어 순서를 버리고 새로 시작합니다.'))) { dimSel.value = dimSel.dataset.cur; return; }
+      setting({ wordDim: +dimSel.value });
+    });
     unitSel.addEventListener('change', () => setting({ unit: unitSel.value }));
     sizeIn.addEventListener('change', () => setting({ inputSize: +sizeIn.value }));
     let settingsShown = false;
@@ -1216,7 +1227,11 @@
         PIRLMA_SAMPLES.map(([field, text]) => h('button', { title: _t('{0} 분야의 예시 글 한 문단을 입력 채널에 넣습니다', field), onclick: async () => { try { await Net.post('/pirlma/input', { text: text + ' ' }); toast(_t('{0} 예시 글을 넣었습니다', field)); } catch (e) { toast(e.message); } } }, field)),
         h('button', { title: _t('모든 분야의 예시 글을 차례로 넣습니다'), onclick: async () => { try { for (const [, text] of PIRLMA_SAMPLES) await Net.post('/pirlma/input', { text: text + ' ' }); toast(_t('모든 분야의 예시 글을 넣었습니다')); } catch (e) { toast(e.message); } } }, _t('전부'))),
       h('div', { class: 'row' }, h('button', { onclick: () => fb(1), title: _t('최근 출력과 그때의 상태를 강화합니다') }, '👍 ' + _t('좋아요')), h('button', { onclick: () => fb(-1), title: _t('최근 출력과 그때의 상태를 약화합니다') }, '👎 ' + _t('싫어요'))),
-      h('div', { class: 'row' }, h('span', null, _t('루프 단위')), unitSel, h('span', null, _t('입력 벡터 크기')), sizeIn, isRoot ? null : h('span', { style: 'font-size:12px;color:var(--muted)' }, _t('루트만 바꿀 수 있습니다'))));
+      h('div', { class: 'row' }, h('span', null, _t('루프 단위')), unitSel, h('span', null, _t('입력 벡터 크기')), sizeIn, isRoot ? null : h('span', { style: 'font-size:12px;color:var(--muted)' }, _t('루트만 바꿀 수 있습니다'))),
+      h('div', { class: 'row' }, h('span', null, _t('실험 옵션')),
+        h('label', { title: _t('예측 오차를 순환망과 입력단까지 최근 8단계에 걸쳐 거꾸로 보내 학습합니다 (시간 역전파)') }, deepBox, ' ' + _t('깊은 학습')),
+        h('span', null, _t('단어 벡터')), dimSel,
+        h('label', { title: _t('문장 단위에서 다음 문장을 단어 하나씩, 앞 단어에 이어서 예측하고 말합니다') }, orderBox, ' ' + _t('문장 안 단어 순서'))));
     let since = 0, first = true;
     const poll = async () => {
       if (!body.isConnected && !first) return; // the console was closed
@@ -1229,6 +1244,7 @@
         swatch.style.background = `rgb(${r.color.join(',')})`;
         stat.textContent = _t('{0}단계 · 항목 {1}/{2} · 단어 {3} · 학습 {4}회 · 온도 {5} · 템포 {6} · 대기 입력 {7}', r.tick, r.items, r.maxItems, r.vocab, r.learnt, r.params.temperature.toFixed(2), r.params.tempo.toFixed(2), r.inbox);
         if (!settingsShown || document.activeElement !== sizeIn) { unitSel.value = r.unit; if (document.activeElement !== sizeIn) sizeIn.value = r.inputSize; settingsShown = true; }
+        if (document.activeElement !== dimSel) showOpts(r);
       } catch (e) { stat.textContent = e.message; }
       setTimeout(poll, 1000);
     };
