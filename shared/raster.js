@@ -253,5 +253,63 @@
     let o = 8; for (const c of chunks) { out.set(c, o); o += c.length; }
     return out;
   }
-  return { blank, resize, over, merge, subtract, capture, filled, isEmpty, strokeRaster, samplePath, strokeWeights, softStroke, scribeRadius, scribeRadii, compose, encodePNG, deflateRuns, crc32 };
+  /* smooth viewport: a zoomed-in view (scale > 1 screen px per canvas px) antialiased from the stroke's edge points.
+     src { w, h, data } is the visible part of the canvas, composited at canvas resolution (straight, not premultiplied,
+     RGBA). Edge points are the pixels where ink meets empty canvas (a 3x3 alpha range near full). Their colour is
+     diffused outward first (every empty pixel next to ink takes the alpha-weighted colour of the ink around it), so the
+     edge never fades toward black; then each screen pixel takes the bilinear alpha and colour, and near edge points the
+     alpha is steepened so the edge is about one screen pixel wide wherever the canvas pixel's coverage puts it. Soft
+     brushes (gradual alpha) keep their gradient. -> Uint8ClampedArray, ow x oh, screen pixel (i, j) at canvas pixel
+     ((i + 0.5) / scale - 0.5, (j + 0.5) / scale - 0.5) of src */
+  function aaUpscale(src, scale, ow, oh) {
+    const W = src.w, Hh = src.h, D = src.data, N = W * Hh;
+    const A = new Float32Array(N), C = new Float32Array(N * 3), has = new Uint8Array(N);
+    for (let k = 0; k < N; k++) { const a = D[k * 4 + 3]; A[k] = a / 255; if (a) { has[k] = 1; C[k * 3] = D[k * 4]; C[k * 3 + 1] = D[k * 4 + 1]; C[k * 3 + 2] = D[k * 4 + 2]; } }
+    for (let pass = 0; pass < 2; pass++) { // colour diffusion: two rings out from the ink
+      const add = [];
+      for (let y = 0; y < Hh; y++) for (let x = 0; x < W; x++) {
+        const k = y * W + x; if (has[k]) continue;
+        let wsum = 0, r = 0, g = 0, b = 0;
+        for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+          const xx = x + dx, yy = y + dy; if (xx < 0 || yy < 0 || xx >= W || yy >= Hh) continue;
+          const q = yy * W + xx; if (has[q] !== 1) continue;
+          const w = pass ? 1 : Math.max(A[q], 1e-3); wsum += w; r += C[q * 3] * w; g += C[q * 3 + 1] * w; b += C[q * 3 + 2] * w;
+        }
+        if (wsum) add.push(k, r / wsum, g / wsum, b / wsum);
+      }
+      for (let i = 0; i < add.length; i += 4) { const k = add[i]; has[k] = 2; C[k * 3] = add[i + 1]; C[k * 3 + 1] = add[i + 2]; C[k * 3 + 2] = add[i + 3]; }
+      for (let k = 0; k < N; k++) if (has[k] === 2) has[k] = 1;
+    }
+    const E = new Float32Array(N); // edge strength: the alpha range of the 3x3 around each pixel
+    for (let y = 0; y < Hh; y++) for (let x = 0; x < W; x++) {
+      let lo = 1, hi = 0;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const xx = x + dx, yy = y + dy, a = xx < 0 || yy < 0 || xx >= W || yy >= Hh ? 0 : A[yy * W + xx];
+        if (a < lo) lo = a; if (a > hi) hi = a;
+      }
+      const t = Math.min(1, Math.max(0, (hi - lo - 0.5) / 0.4)); E[y * W + x] = t * t * (3 - 2 * t);
+    }
+    const out = new Uint8ClampedArray(ow * oh * 4), s = Math.max(1, scale);
+    const at = (x, y) => (x < 0 || y < 0 || x >= W || y >= Hh ? -1 : y * W + x);
+    for (let j = 0; j < oh; j++) {
+      const v = (j + 0.5) / s - 0.5, y0 = Math.floor(v), fy = v - y0;
+      for (let i = 0; i < ow; i++) {
+        const u = (i + 0.5) / s - 0.5, x0 = Math.floor(u), fx = u - x0;
+        const ks = [at(x0, y0), at(x0 + 1, y0), at(x0, y0 + 1), at(x0 + 1, y0 + 1)];
+        const ws = [(1 - fx) * (1 - fy), fx * (1 - fy), (1 - fx) * fy, fx * fy];
+        let a = 0, e = 0, cw = 0, r = 0, g = 0, b = 0;
+        for (let n = 0; n < 4; n++) {
+          const k = ks[n]; if (k < 0) continue;
+          a += A[k] * ws[n]; if (E[k] > e) e = E[k];
+          if (has[k]) { cw += ws[n]; r += C[k * 3] * ws[n]; g += C[k * 3 + 1] * ws[n]; b += C[k * 3 + 2] * ws[n]; }
+        }
+        if (e > 0) { const sharp = Math.min(1, Math.max(0, (a - 0.5) * s + 0.5)); a += (sharp - a) * e; }
+        if (a <= 0 || !cw) continue;
+        const o = (j * ow + i) * 4;
+        out[o] = r / cw; out[o + 1] = g / cw; out[o + 2] = b / cw; out[o + 3] = a * 255;
+      }
+    }
+    return out;
+  }
+  return { blank, resize, over, merge, subtract, capture, filled, isEmpty, strokeRaster, samplePath, strokeWeights, softStroke, scribeRadius, scribeRadii, aaUpscale, compose, encodePNG, deflateRuns, crc32 };
 });

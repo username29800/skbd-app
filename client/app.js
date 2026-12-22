@@ -362,9 +362,11 @@
       if (ex.world === 'virtual') R.drawState(g, S.doc.state(), { alpha: 0.35, scale: v.scale, smooth: S.settings.zoomView });
       R.drawState(g, doc.stateAt(ex.n), { scale: v.scale, smooth: S.settings.zoomView });
     } else if (mode === 'integrated') {
-      R.drawLayers(g, [st, S.vdoc && S.vdoc.state()], { scale: v.scale, smooth: S.settings.zoomView });
+      const layers = [st, S.vdoc && S.vdoc.state()], o = { scale: v.scale, smooth: S.settings.zoomView };
+      if (!(o.smooth === 'aa' && R.drawSmoothViewport(g, layers, v, r, o))) R.drawLayers(g, layers, o);
     } else if (mode === 'synced') {
-      R.drawState(g, S.shown || st, { scale: v.scale, smooth: S.settings.zoomView });
+      const o = { scale: v.scale, smooth: S.settings.zoomView };
+      if (!(o.smooth === 'aa' && R.drawSmoothViewport(g, [S.shown || st], v, r, o))) R.drawState(g, S.shown || st, o);
     } else if (mode === 'local-cached') {
       g.strokeStyle = '#333'; g.fillStyle = '#333'; g.lineCap = 'round'; g.lineJoin = 'round';
       for (const t of S.traces) drawTrace(g, t);

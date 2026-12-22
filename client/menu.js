@@ -143,8 +143,8 @@
         ] : [act('objNone', _t('segObj가 켜진 캔버스에서만 쓸 수 있습니다'), 'ⓘ', () => toast(_t('캔버스를 만들 때 segObj 지원을 켜세요')), { wide: true }), objOpen(_t('첨부 열기'))]),
       ]),
       sub('m-vp', _t('뷰포트'), '🔍', [
-        choice('zoomView', _t('확대 표시'), '▦', () => st().zoomView || 'smooth', v => { st().zoomView = v; App.render(); }, () => [['smooth', _t('부드럽게')], ['pixel', _t('픽셀 그대로')]]),
         sub('m-vpm', 'viewport', '⬚', [
+          choice('zoomView', _t('확대 표시'), '▦', () => st().zoomView || 'smooth', v => { st().zoomView = v; App.render(); }, () => [['smooth', _t('부드럽게')], ['pixel', _t('픽셀 그대로')], ['aa', _t('smooth viewport (가장자리 AA)')]]),
           num('vpw', _t('뷰포트 너비'), '↔', () => F().vpSize().w, v => { F().vpSize().w = Math.max(8, Math.round(v)); F().vpDraft(); }, { step: st().vpStep, min: 8, steps: [10, 40, 100] }),
           num('vph', _t('뷰포트 높이'), '↕', () => F().vpSize().h, v => { F().vpSize().h = Math.max(8, Math.round(v)); F().vpDraft(); }, { step: st().vpStep, min: 8, steps: [10, 40, 100] }),
           act('vpOn', 'enable viewport', '⊕', () => F().vpEnable()), act('vpPos', 'set viewport position', '✥', () => F().vpEnable(true)),

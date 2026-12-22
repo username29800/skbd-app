@@ -77,7 +77,8 @@
     return !s || s.role !== 'attachment';
   };
   /** draws the segments of st (ctx in canvas coordinates). o: { alpha, scale, layer: 'base' | 'top' (default: both),
-      smooth: 'smooth' (default) | 'pixel' (how a zoomed-in view shows the stretched pixels) } */
+      smooth: 'smooth' (default) | 'pixel' (how a zoomed-in view shows the stretched pixels; 'aa', the smooth viewport,
+      is drawn by drawSmoothViewport and falls back to 'smooth' here) } */
   Render.drawState = function (ctx, st, o) {
     o = o || {};
     ctx.save();
@@ -102,6 +103,32 @@
   Render.drawLayers = function (ctx, states, o) {
     states = states.filter(Boolean);
     for (const layer of ['base', 'top']) for (const st of states) Render.drawState(ctx, st, Object.assign({}, o, { layer }));
+  };
+  /* smooth viewport: whenever the view's scale is over 1 (a viewport, or with none a small canvas or a high-density
+     screen), the raster segments of the visible region are composited at canvas
+     resolution and then antialiased at screen resolution from their edge points (SBRaster.aaUpscale); segObj segments
+     are drawn on top as usual. The result is kept until the states, the view or the region change.
+     Returns false (nothing drawn) when it does not apply: then draw the usual way. */
+  let aaCache = null;
+  const AA_MAX = 16e6; // screen pixels (a whole 4K screen fits): past this the usual smoothing is used
+  Render.drawSmoothViewport = function (ctx, states, v, r, o) {
+    states = states.filter(Boolean);
+    const ow = Math.ceil(r.w * v.scale), oh = Math.ceil(r.h * v.scale);
+    if (!(v.scale > 1) || !states.length || ow * oh > AA_MAX || typeof document === 'undefined') return false;
+    const key = [v.scale, r.x, r.y, r.w, r.h].concat(states.map(st => st.w + 'x' + st.h + ';' + st.order.map(id => { const g = st.segs[id]; return id + ':' + g.src + ':' + g.x + ',' + g.y + (Render.drawable(g.src) ? '' : '?'); }).join('|'))).join('#');
+    if (!aaCache || aaCache.key !== key) {
+      const comp = document.createElement('canvas'); comp.width = Math.max(1, r.w); comp.height = Math.max(1, r.h);
+      const cg = comp.getContext('2d'); cg.translate(-r.x, -r.y);
+      for (const st of states) Render.drawState(cg, st, { layer: 'base', smooth: 'pixel' });
+      const img = cg.getImageData(0, 0, comp.width, comp.height);
+      const px = root.SBRaster.aaUpscale({ w: img.width, h: img.height, data: img.data }, v.scale, ow, oh);
+      const out = document.createElement('canvas'); out.width = ow; out.height = oh;
+      out.getContext('2d').putImageData(new ImageData(px, ow, oh), 0, 0);
+      aaCache = { key, out };
+    }
+    ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.drawImage(aaCache.out, Math.round(v.ox), Math.round(v.oy)); ctx.restore();
+    for (const st of states) Render.drawState(ctx, st, Object.assign({}, o, { layer: 'top' }));
+    return true;
   };
   /** the canvas as one picture (exports; canvas to snippet): an offscreen canvas element */
   Render.compose = function (st, vst, bg) {

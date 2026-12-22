@@ -264,6 +264,9 @@ test('a zoomed-in view shows the stretched canvas pixels smoothly by default, or
   R.drawState(ctx, st, { scale: 8 }); assert.deepStrictEqual(seen.splice(0), [true, 'high'], 'smooth by default');
   R.drawState(ctx, st, { scale: 8, smooth: 'pixel' }); assert.deepStrictEqual(seen.splice(0), [false], 'crisp pixels');
   assert.strictEqual(SB.App.DEFAULTS.zoomView, 'smooth');
+  // smooth viewport: only on a zoomed-in view; otherwise the caller draws the usual way
+  assert.strictEqual(R.drawSmoothViewport(ctx, [st], { scale: 1, ox: 0, oy: 0 }, { x: 0, y: 0, w: 10, h: 10 }, {}), false);
+  assert.strictEqual(R.drawSmoothViewport(ctx, [], { scale: 4, ox: 0, oy: 0 }, { x: 0, y: 0, w: 10, h: 10 }, {}), false);
 });
 
 test('the temporary stroke layer is cleared over the whole screen, whatever transform the preview left (no afterimage)', async () => {
