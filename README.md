@@ -55,6 +55,20 @@ node server.js --install-ca                      # 서버의 로컬 CA를 이 �
 
 다른 방법으로, [mkcert](https://github.com/FiloSottile/mkcert)로 만든 인증서를 `SB_TLS_CERT`·`SB_TLS_KEY`로 지정해도 됩니다(`mkcert -install` 뒤 `mkcert localhost 127.0.0.1 <LAN 주소>`). 이때 다른 기기에는 mkcert의 rootCA를 설치합니다. `SB_TLS_CA`에 그 rootCA 경로를 주면 `/ca.crt`로도 내려받을 수 있습니다.
 
+## pirlma (확장 모듈)
+
+pirlma(persona, infinitely recursive logical machine array, self-generative model)는 실험용 자체 인공지능입니다. 메뉴 › 설정 › pirlma에서 콘솔을 열고, 루트 인스턴스는 같은 곳에서 모듈을 켜고 끕니다(기본 켬). 끄면 다른 인스턴스의 메뉴에서 사라지고, 상태는 `data/pirlma/state.json`에 저장되어 다시 켜면 이어서 작동합니다. 서버를 `createApp({ pirlma: false })`로 만들면 늘 꺼집니다.
+
+- **연속된 의식 (U0)**: 묻고 답하지 않습니다. 서버에서 켜져 있는 동안 혼자 계속 한 단계씩 작동하고(템포 1에서 0.2초마다), 콘솔은 그 출력 흐름을 보여 줄 뿐입니다. 상태는 1분마다, 끌 때, 서버가 멈출 때 저장합니다.
+- **항목 (A0, I2a, C0, C2)**: 항목은 벡터 하나(개념적 항목)와 항목 자신의 신경망의 복합체입니다. 항목은 id로만 구분되고 내용은 맹목적인 벡터입니다. 처음 8개로 시작해 최대 64개까지 스스로 만듭니다.
+- **접근 = 읽기 = 쓰기 (D0)**: 항목에 접근하면 벡터가 해석기로 가고, 해석기 출력이 항목 자신의 신경망을 거쳐 그 벡터를 다시 바꿉니다. 항목의 신경망(그 항목을 읽고 쓰는 방법)도 접근할 때마다 조금씩 바뀌어, 접근의 역사가 방법 안에 쌓입니다(C1은 목표로만 둡니다).
+- **해석기 (I0~I3, T3)**: 입력단(신경망: 항목 벡터 + 입력 채널 + 해석기 상태) → 해석기 신경망(순환) → 출력단(자체 신경망: 읽을 수 있는 출력, 상태 전이 명령, 다음 항목의 주소) → 출력기(콘솔의 글자 흐름). 글자는 출력단의 게이트가 평소보다 두드러질 때만 나옵니다.
+- **스스로 변화 (T0, T1, D1)**: 상태 전이 명령이 해석기 신경망과 입력단을 바꾸고(정답 없이 헤브 규칙으로), 해석과 무관한 부분(온도와 템포)도 바꿉니다. 명령이 0이면 아무것도 바뀌지 않을 수 있습니다. 해석기 상태가 tanh 끝에 붙으면 스스로 풀어 멈추지 않게 합니다.
+- **입력 채널 (T2)**: 콘솔에서 넣은 글(한 단계에 한 글자씩), 서버의 사건(커밋, 로그인), 시계, 약한 자발적 잡음이 환경으로 들어갑니다.
+- **자기 생성**: 출력단이 가리킨 주소에 맞는 항목이 없으면 그 자리에 새 항목을 만듭니다.
+- **확장 출력기 (I4)**: 해석기 출력을 그대로 받는 전용 신경망이 색 하나를 만들어 콘솔에 보여 줍니다.
+- **C4**: 출력의 의미는 정해 두지 않았습니다. 출력은 다음 단계들의 해석기 상태를 바꾸는 방식으로만 이어집니다. C3d(폐기됨)는 구현하지 않았습니다.
+
 ## 구조
 
 ```
@@ -63,10 +77,12 @@ server/x509.js         HTTPS용 로컬 CA와 서버 인증서 (node만으로 X.5
 server/store.js        data/ 저장 (원자적 쓰기, 캔버스 버퍼 세대, 압축 단계별 저장, 원본 GC)
 server/sync.js         openSyncCurrent 큐 / validSyncHead() / 1분 타임아웃, 2초 최종 적용
 server/instances.js    인스턴스, 비밀번호(scrypt + 솔트), capability, skbd-session (역할·계층)
+server/pirlma.js       pirlma 확장 모듈을 서버에서 계속 돌리고 상태를 data/pirlma/에 저장
 shared/history.js      히스토리 줄 형식, 적용, undo/redo 커서, 압축, 새 캔버스에서 계속하기
 shared/raster.js       병합/빼기/캡처/크기 조정 (양쪽 끝이 같은 결과를 내는 순수 JS)
 shared/codec.js        해시, 래스터 RLE, 원본(source) 전송 형식
 shared/names.js        인스턴스 id, 랜덤 캔버스 이름
+shared/pirlma.js       pirlma 엔진 (항목, 해석기, 신경망; 순수 JS)
 shared/shapes.js · calc.js · syntax.js · witmed.js   도형, 계산기/그래프, 문법 강조, witmed 편집 모델 (skbd-web에서 가져옴)
 client/*.js            입력단 (build.js가 public/index.html 한 파일로 묶음)
 test/*.test.js         node만으로 도는 테스트
