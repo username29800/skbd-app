@@ -131,7 +131,8 @@ test('scribe radius per short stroke: the new one and the k before it, not the w
   // k: how many short strokes before the new one count (0: the new one alone)
   const k0 = R.scribeRadii(pts, 10, 1, 1, 0), k20 = R.scribeRadii(pts, 10, 1, 1, 20);
   assert.ok(k0[30] !== k20[30]);
-  assert.deepStrictEqual(R.scribeRadii(pts, 10, 1, 1), r, 'k is 8 by default');
+  assert.deepStrictEqual(R.scribeRadii(pts, 10, 1, 1), R.scribeRadii(pts, 10, 1, 1, 42), 'k is 42 by default');
+  assert.notDeepStrictEqual(R.scribeRadii(pts, 10, 1, 1), r);
 });
 
 test('display order: segObj segments always on top, their own order kept; ORD still orders within each group', () => {

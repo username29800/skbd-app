@@ -447,12 +447,12 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
   /* The scribe radius is not one value for the whole pen stroke. The stroke is the chain of short strokes between the
      pen's samples, and each one gets its own radius, worked out when it is made at the current pen position: from the
      time the pen spent and the distance it moved over that new short stroke and the k short strokes just before it in
-     time (default 8). A pause makes the next short strokes thick, a quick move thin, and a long stroke does not thin
+     time (default 42). A pause makes the next short strokes thick, a quick move thin, and a long stroke does not thin
      out for good.
      pts: [[x, y, ms since pen down], ...] -> radii[i] for the short stroke from pts[i - 1] to pts[i] (radii[0]: the
      first point alone). */
   function scribeRadii(pts, R, kGrow, kShrink, k) {
-    k = Math.max(0, Math.round(k == null ? 8 : +k));
+    k = Math.max(0, Math.round(k == null ? 42 : +k));
     const n = pts.length, radii = new Array(n).fill(0), len = [0];
     for (let i = 1; i < n; i++) len.push(Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]));
     let dist = 0;
@@ -2849,7 +2849,7 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
     brush: { rOut: 3, rIn: 0, color: '#1b1b1b' }, eraser: { rOut: 14, rIn: 0 }, modify: { rErase: 10, rDraw: 3 }, lineR: 3,
     autoClearLines: true, dyn: { enabled: true, defaultOn: true, small: 48 }, selectAddShown: false, virtualMode: false, objMode: false,
     angle: 60, angleUnit: 'deg', text: { size: 32, color: '#1b1b1b' },
-    advas: { kind: 'flat', r: 6, color: '#1b1b1b', colors: '#e03131,#f08c00,#2f9e44,#1971c2,#7048e8', slope: 1, shuffle: false, rFn: 'r', pick: 'median', scribeGrow: 1, scribeShrink: 1, scribeK: 8 },
+    advas: { kind: 'flat', r: 6, color: '#1b1b1b', colors: '#e03131,#f08c00,#2f9e44,#1971c2,#7048e8', slope: 1, shuffle: false, rFn: 'r', pick: 'median', scribeGrow: 1, scribeShrink: 1, scribeK: 42 },
     calc: { expr: 'sin(x)', xr: [-10, 10], integ: false, ab: [0, 3.14159], w: 480, h: 320, angle: 'rad' },
     autovp: { anchor: 'tl', kx: 2, ky: 2 }, vpStep: 40, quiverLast: {}, segObjLimit: 0,
   };
@@ -3317,7 +3317,7 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
       time and distance of it and the k before it), drawn as dabs going from the previous short stroke's radius to its */
   function scribeDraw(g, pts, a, col) {
     const R0 = Math.max(0.25, +a.r || 1);
-    const radii = root.SBRaster.scribeRadii(pts, R0, a.scribeGrow, a.scribeShrink, a.scribeK == null ? 8 : a.scribeK);
+    const radii = root.SBRaster.scribeRadii(pts, R0, a.scribeGrow, a.scribeShrink, a.scribeK == null ? 42 : a.scribeK);
     g.fillStyle = rgba(col, 1);
     const dab = (x, y, r) => { if (r <= 0.05) return; g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill(); };
     if (pts.length === 1) { dab(pts[0][0], pts[0][1], radii[0]); return; }
@@ -3633,7 +3633,7 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
           bool('a-shuffle', _t('색 순서 셔플'), '🔀', () => st().advas.shuffle, v => { st().advas.shuffle = v; }),
           num('a-sgrow', _t('scribe 굵어지는 속도'), '↗', () => st().advas.scribeGrow == null ? 1 : st().advas.scribeGrow, v => { st().advas.scribeGrow = v; }, { step: 0.1, min: 0.1, max: 20 }),
           num('a-sshrink', _t('scribe 가늘어지는 속도'), '↘', () => st().advas.scribeShrink == null ? 1 : st().advas.scribeShrink, v => { st().advas.scribeShrink = v; }, { step: 0.1, min: 0.1, max: 20 }),
-          num('a-sk', _t('scribe 굵기를 함께 계산할 이웃 조각 수 (k)'), 'k', () => st().advas.scribeK == null ? 8 : st().advas.scribeK, v => { st().advas.scribeK = Math.max(0, Math.round(v)); }, { step: 1, min: 0, max: 64 }),
+          num('a-sk', _t('scribe 굵기를 함께 계산할 이웃 조각 수 (k)'), 'k', () => st().advas.scribeK == null ? 42 : st().advas.scribeK, v => { st().advas.scribeK = Math.max(0, Math.round(v)); }, { step: 1, min: 0, max: 64 }),
         ] : [act('a-none', _t('advas 캔버스에서만 쓸 수 있습니다'), 'ⓘ', () => toast(_t('캔버스 메뉴에서 advas로 전환하거나 advas 캔버스를 만드세요')), { wide: true })]),
       ]),
       sub('m-tools', _t('그림 도구'), '📐', [

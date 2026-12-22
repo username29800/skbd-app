@@ -57,7 +57,7 @@
       time and distance of it and the k before it), drawn as dabs going from the previous short stroke's radius to its */
   function scribeDraw(g, pts, a, col) {
     const R0 = Math.max(0.25, +a.r || 1);
-    const radii = root.SBRaster.scribeRadii(pts, R0, a.scribeGrow, a.scribeShrink, a.scribeK == null ? 8 : a.scribeK);
+    const radii = root.SBRaster.scribeRadii(pts, R0, a.scribeGrow, a.scribeShrink, a.scribeK == null ? 42 : a.scribeK);
     g.fillStyle = rgba(col, 1);
     const dab = (x, y, r) => { if (r <= 0.05) return; g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill(); };
     if (pts.length === 1) { dab(pts[0][0], pts[0][1], radii[0]); return; }

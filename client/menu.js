@@ -65,7 +65,7 @@
           bool('a-shuffle', _t('색 순서 셔플'), '🔀', () => st().advas.shuffle, v => { st().advas.shuffle = v; }),
           num('a-sgrow', _t('scribe 굵어지는 속도'), '↗', () => st().advas.scribeGrow == null ? 1 : st().advas.scribeGrow, v => { st().advas.scribeGrow = v; }, { step: 0.1, min: 0.1, max: 20 }),
           num('a-sshrink', _t('scribe 가늘어지는 속도'), '↘', () => st().advas.scribeShrink == null ? 1 : st().advas.scribeShrink, v => { st().advas.scribeShrink = v; }, { step: 0.1, min: 0.1, max: 20 }),
-          num('a-sk', _t('scribe 굵기를 함께 계산할 이웃 조각 수 (k)'), 'k', () => st().advas.scribeK == null ? 8 : st().advas.scribeK, v => { st().advas.scribeK = Math.max(0, Math.round(v)); }, { step: 1, min: 0, max: 64 }),
+          num('a-sk', _t('scribe 굵기를 함께 계산할 이웃 조각 수 (k)'), 'k', () => st().advas.scribeK == null ? 42 : st().advas.scribeK, v => { st().advas.scribeK = Math.max(0, Math.round(v)); }, { step: 1, min: 0, max: 64 }),
         ] : [act('a-none', _t('advas 캔버스에서만 쓸 수 있습니다'), 'ⓘ', () => toast(_t('캔버스 메뉴에서 advas로 전환하거나 advas 캔버스를 만드세요')), { wide: true })]),
       ]),
       sub('m-tools', _t('그림 도구'), '📐', [
