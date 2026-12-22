@@ -5,6 +5,10 @@ const fs = require('fs'), os = require('os'), path = require('path');
 const P = require('../shared/pirlma.js');
 const { createApp } = require('../server.js');
 
+test('a new pirlma loops by words', () => {
+  assert.strictEqual(new P.Pirlma(1).status(0).unit, 'word'); assert.strictEqual(P.UNIT_DEFAULT, 'word');
+});
+
 test('an item is one vector and its own net; an access reads and writes it in one operation', () => {
   const p = new P.Pirlma(3), it = p.items[0];
   assert.ok(it.v instanceof Float32Array && it.v.length === P.D, 'A0: a single vector');
@@ -48,7 +52,7 @@ test('it runs on its own: output comes and goes, items are made up to a finite n
 });
 
 test('input enters as environment and is used up a character a step; a saved state goes on exactly where it stopped', () => {
-  const p = new P.Pirlma(11);
+  const p = new P.Pirlma(11); p.setUnit('char');
   p.input('안녕'); p.sense('commit', 1);
   assert.strictEqual(p.status(0).inbox, 2);
   p.step(); assert.strictEqual(p.status(0).inbox, 1);
@@ -88,7 +92,7 @@ test('loop units: input taken a unit at a time as one vector of the set size, wo
 });
 
 test('learning: (1) it learns to predict what comes in next, (2) a like or dislike moves what it put out lately', () => {
-  const p = new P.Pirlma(31);
+  const p = new P.Pirlma(31); p.setUnit('char');
   const chance = () => { // how likely the next character of a fixed text is, by its current output stage
     const I = p.interp, text = Array.from('가나다라'); let sum = 0;
     for (let k = 0; k < text.length; k++) { I.interpret(p.items[0].v, new Float32Array(P.D), P.embedN('c:' + text[k], p.G)); const pr = Array.from(I.outStage.acts[I.outStage.acts.length - 1].subarray(0, P.CHARS.length)); const i = P.CHARS.indexOf(text[(k + 1) % 4]); sum += pr[i] - Math.max(...pr.filter((_, j) => j !== i)); }
@@ -158,7 +162,7 @@ test('the server: an extension module that runs on its own, reachable by signed-
     assert.strictEqual((await call('POST', '/api/pirlma/reset', {}, kid)).status, 403);
     await new Promise(r => setTimeout(r, 300));
     s = await call('POST', '/api/pirlma/reset', {});
-    assert.strictEqual(s.status, 200); assert.ok(s.body.tick === 0 && s.body.unit === 'char' && s.body.vocab === 0, 'a new machine');
+    assert.strictEqual(s.status, 200); assert.ok(s.body.tick === 0 && s.body.unit === 'word' && s.body.vocab === 0, 'a new machine');
     assert.strictEqual(JSON.parse(fs.readFileSync(path.join(dir, 'data', 'pirlma', 'state.json'), 'utf8')).tick, 0, 'saved at once');
   } finally { await app.close(); }
 });

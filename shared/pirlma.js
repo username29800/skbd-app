@@ -19,7 +19,7 @@
  *                            to a finite number of items (C0).
  *   continuous (U0)        = no question and answer: the host calls step() again and again; input only enters as part
  *                            of the environment of the next steps, and the output means nothing until read again (C4).
- *   loop unit             = 'char', 'word' or 'sentence'. The input is taken a unit at a time, as one vector of a size
+ *   loop unit             = 'char', 'word' (the default) or 'sentence'. The input is taken a unit at a time, as one vector of a size
  *                            that can be set (the input size); in word and sentence units the output is words from a
  *                            vocabulary learnt from the input; and the heavy part of a step (the item access, the
  *                            interpreter's change, the next item) happens once a unit ends, with the finished unit fed
@@ -35,7 +35,7 @@
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
   const D = 24, H = 48, T = 4, MAX_ITEMS = 64, FIRST_ITEMS = 8, OUT_KEEP = 4000;
-  const UNITS = ['char', 'word', 'sentence'], G_DEFAULT = 24, G_MIN = 8, G_MAX = 256, VOCAB_MAX = 2000, RECENT = 16;
+  const UNITS = ['char', 'word', 'sentence'], UNIT_DEFAULT = 'word', G_DEFAULT = 24, G_MIN = 8, G_MAX = 256, VOCAB_MAX = 2000, RECENT = 16;
   const UNIT_TICKS = { char: 1, word: 8, sentence: 48 }, SENTENCE_WORDS = 12;
   const WORD_END = /[\s.,?!~;:()\[\]{}"'`·…-]/, SENTENCE_END = /[.?!\n]/;
   const CHARS = Array.from(new Set(Array.from(' .,?!~-가나다라마바사아자차카타파하거너더러머버서어저처커터퍼허고노도로모보소오조초코토포호구누두루무부수우주추쿠투푸후기니디리미비시이지치키티피히는을를의에은와과도abcdefghijklmnopqrstuvwxyz0123456789')));
@@ -205,7 +205,7 @@
     constructor(seed) {
       if (seed === undefined) return;
       this.rng = rng(seed); this.tick = 0; this.seq = 0; this.out = []; this.inbox = []; this.env = new Float32Array(D);
-      this.unit = 'char'; this.G = G_DEFAULT; this.vocab = new Map(); this.echo = null; this.acc = newAcc(); this.pred = null;
+      this.unit = UNIT_DEFAULT; this.G = G_DEFAULT; this.vocab = new Map(); this.echo = null; this.acc = newAcc(); this.pred = null;
       this.recent = []; this.lastReward = null; this.learnt = 0;
       this.interp = new Interpreter(this.rng, this.G);
       this.items = []; this.nextId = 0;
@@ -347,7 +347,7 @@
       if (!(o.v >= 2)) { // a state from before loop units: the input block and the new outputs are added
         p.interp.inStage.resizeInputs(2 * D, 0, G_DEFAULT, p.rng);
         p.interp.outStage.addOutputs(O_SIZE - p.interp.outStage.sizes[p.interp.outStage.sizes.length - 1], p.rng);
-        p.unit = 'char'; p.G = G_DEFAULT; p.vocab = new Map(); p.echo = null; p.acc = newAcc(); p.pred = null;
+        p.unit = UNIT_DEFAULT; p.G = G_DEFAULT; p.vocab = new Map(); p.echo = null; p.acc = newAcc(); p.pred = null;
         return p;
       }
       p.unit = o.unit; p.G = o.G; p.vocab = new Map(o.vocab || []); p.echo = o.echo ? Float32Array.from(o.echo) : null;
@@ -356,5 +356,5 @@
       return p;
     }
   }
-  return { Pirlma, Net, Item, Interpreter, embed, embedN, unitVec, wordsOf, CHARS, D, H, T, MAX_ITEMS, UNITS, G_MIN, G_MAX, G_DEFAULT, VOCAB_MAX };
+  return { Pirlma, Net, Item, Interpreter, embed, embedN, unitVec, wordsOf, CHARS, D, H, T, MAX_ITEMS, UNITS, UNIT_DEFAULT, G_MIN, G_MAX, G_DEFAULT, VOCAB_MAX };
 });
