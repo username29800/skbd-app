@@ -119,6 +119,46 @@ test('learning: (1) it learns to predict what comes in next, (2) a like or disli
   q.reward(-1); assert.strictEqual(q.status(0).lastReward.value, -1);
 });
 
+test('experimental options: deep learning, learnt word vectors, word order; off by default, saved, and older files still load', () => {
+  const fresh = new P.Pirlma(41).status(0);
+  assert.ok(fresh.deep === false && fresh.wordDim === 0 && fresh.order === false, 'all off in a new pirlma');
+  const text = '하늘은 파랗다 오늘도. 바다는 넓고 깊다. 산은 높고 푸르다. ';
+  const sents = text.split('.').map(x => P.wordsOf(x)).filter(x => x.length);
+  const hits = p => { // how many words of the text come first, given the sentence's query and the word before
+    let n = 0; const ws = p.words();
+    for (const s of sents) { let prev = null; for (const w of s) { const q = p.orderQuery(p.pred.query, prev), sc = ws.map(x => { const e = p.wvec(x); let d = 0; for (let i = 0; i < q.length; i++) d += q[i] * e[i]; return d; }); if (ws[sc.indexOf(Math.max(...sc))] === w) n++; prev = w; } }
+    return n;
+  };
+  const p = new P.Pirlma(42); p.setUnit('sentence'); p.setWordDim(64); p.setOrder(true); p.setDeep(true);
+  assert.throws(() => p.setWordDim(32)); assert.throws(() => p.setWordDim(200));
+  p.input(text); for (let i = 0; i < 10; i++) p.step();
+  const before = hits(p), v0 = Array.from(p.wvec('바다는')), core0 = Array.from(p.interp.core.W[0]), in0 = Array.from(p.interp.inStage.W[0]);
+  for (let k = 0; k < 120; k++) { p.input(text); for (let i = 0; i < 4; i++) p.step(); }
+  assert.ok(hits(p) > before, `the next word in a sentence got likelier (${before} -> ${hits(p)} of 9)`);
+  assert.ok(Array.from(p.wvec('바다는')).some((x, i) => Math.abs(x - v0[i]) > 1e-3), 'a learnt word vector moved');
+  assert.strictEqual(p.wvec('바다는').length, 64);
+  const said = p.status(0).text.split(/[\s.]+/).filter(Boolean);
+  assert.ok(said.length && said.every(x => P.wordsOf(text).includes(x)), 'it speaks words it knows: ' + said.slice(0, 8).join(' '));
+  // deep learning reaches the interpreter net and the input stage
+  const q = new P.Pirlma(43); q.setUnit('char'); q.setDeep(true);
+  for (let k = 0; k < 40; k++) { q.input('가나다라'); for (let i = 0; i < 4; i++) q.step(); }
+  assert.ok(q.hist.length > 0 && q.hist.length <= 8, 'it keeps the last steps');
+  // a saved state with every option goes on exactly where it stopped; an import is checked
+  const b = P.load(JSON.parse(JSON.stringify(p)));
+  assert.deepStrictEqual([b.deep, b.wordDim(), !!b.order], [true, 64, true]);
+  for (let i = 0; i < 60; i++) { if (i === 10) { p.input('바다는 넓고 깊다. '); b.input('바다는 넓고 깊다. '); } p.step(); b.step(); }
+  assert.strictEqual(b.status(0).text, p.status(0).text);
+  const bad = JSON.parse(JSON.stringify(p)); bad.lex.vec[0][1] = [1, 2];
+  assert.throws(() => P.load(bad), /word vectors/);
+  // a file from before the options (version 2): it loads, with every option off
+  const old = JSON.parse(JSON.stringify(new P.Pirlma(44))); old.v = 2; for (const k of ['deep', 'hist', 'order', 'lex']) delete old[k]; delete old.pred;
+  const o = P.load(old); assert.deepStrictEqual([o.deep, o.wordDim(), o.order], [false, 0, null]);
+  o.setWordDim(96); o.setOrder(true); o.input(text); for (let i = 0; i < 30; i++) o.step();
+  assert.strictEqual(o.status(0).wordDim, 96); assert.strictEqual(o.order.length, 96 * 96);
+  o.setWordDim(0); assert.strictEqual(o.order.length, P.D * P.D, 'the word order starts over at the fixed size');
+  assert.ok(core0.length && in0.length);
+});
+
 async function boot() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sbp-'));
   const html = path.join(dir, 'index.html'); fs.writeFileSync(html, '<!doctype html><title>pad</title>');
@@ -168,6 +208,10 @@ test('the server: an extension module that runs on its own, reachable by signed-
     s = await call('POST', '/api/pirlma/settings', { unit: 'sentence', inputSize: 48 });
     assert.strictEqual(s.status, 200); assert.strictEqual(s.body.unit, 'sentence'); assert.strictEqual(s.body.inputSize, 48);
     assert.strictEqual((await call('POST', '/api/pirlma/settings', { inputSize: 1000 })).status, 400);
+    s = await call('POST', '/api/pirlma/settings', { deep: true, wordDim: 64, order: true });
+    assert.strictEqual(s.status, 200); assert.ok(s.body.deep && s.body.wordDim === 64 && s.body.order, 'the experimental options');
+    assert.strictEqual((await call('POST', '/api/pirlma/settings', { wordDim: 300 })).status, 400);
+    assert.strictEqual((await call('POST', '/api/pirlma/settings', { deep: false }, kid)).status, 403);
     assert.strictEqual((await call('POST', '/api/pirlma/reset', {}, kid)).status, 403);
     await new Promise(r => setTimeout(r, 300));
     s = await call('POST', '/api/pirlma/reset', {});

@@ -50,6 +50,8 @@ class PirlmaHost {
   feedback(v) { return this.p.reward(v); }
   setUnit(u) { this.p.setUnit(u); }
   setInputSize(g) { this.p.setInputSize(g); }
+  /** the experimental learning options (deep learning, learnt word vectors, word order) */
+  setOptions(b) { if (b.deep != null) this.p.setDeep(!!b.deep); if (b.wordDim != null) this.p.setWordDim(b.wordDim); if (b.order != null) this.p.setOrder(!!b.order); }
   /** wipe everything it has become: a new machine from a new seed (saved at once) */
   reset() {
     this.p = new Pirlma((Date.now() ^ (Math.random() * 2 ** 31)) >>> 0);
