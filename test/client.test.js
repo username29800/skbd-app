@@ -316,6 +316,13 @@ test('exports carry the smooth viewport AA at the export scale, worked out in sl
   assert.strictEqual(SB.App.DEFAULTS.exportScale, 2);
 });
 
+test('pirlma: an intro paragraph and sample texts by field, each one request under the input limit', () => {
+  const F = SB.Features;
+  assert.ok(F.pirlmaIntro.length > 100 && Array.from(F.pirlmaIntro).length < 500);
+  assert.deepStrictEqual(F.pirlmaSamples.map(x => x[0]), ['과학', '역사', '수학', '문학', '일상', '컴퓨터']);
+  for (const [field, text] of F.pirlmaSamples) assert.ok(Array.from(text).length > 100 && Array.from(text).length < 499, field);
+});
+
 test('the temporary stroke layer is cleared over the whole screen, whatever transform the preview left (no afterimage)', async () => {
   const Tools = SB.Tools, base = global.document;
   // a 2D context that keeps its transform, as a browser's does, and records what each clearRect really covers

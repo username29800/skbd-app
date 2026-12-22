@@ -3,7 +3,7 @@
    root instance keeps the extension on. Its state is kept in data/pirlma/state.json (written every minute, when it is
    turned off and when the server stops), so it goes on where it stopped. */
 const fs = require('fs'), path = require('path');
-const { Pirlma } = require('../shared/pirlma.js');
+const { Pirlma, load } = require('../shared/pirlma.js');
 
 const BASE_MS = 200; // one step every 200 ms at tempo 1 (its tempo, which it changes itself, sets the real pace)
 const SAVE_MS = 60e3;
@@ -55,6 +55,10 @@ class PirlmaHost {
     this.p = new Pirlma((Date.now() ^ (Math.random() * 2 ** 31)) >>> 0);
     this.save();
   }
+  /** the whole state, as it is saved */
+  exportState() { return JSON.parse(JSON.stringify(this.p)); }
+  /** replace the whole state with one from a file (checked first; throws when it is not a usable state) */
+  importState(o) { this.p = load(o); this.save(); }
   /** T2: the server's own events */
   sense(name, amount) { if (this.enabled) this.p.sense(name, amount); }
   status(since) { return this.enabled ? Object.assign({ enabled: true }, this.p.status(since)) : { enabled: false }; }

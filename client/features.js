@@ -1158,6 +1158,16 @@
     if (F.pirlmaOn()) items.push(tile('pirlmaOpen', _t('pirlma 콘솔 열기'), '∞', 'action', () => F.pirlmaConsole(), { desc: _t('출력 흐름을 보고 입력 채널에 글을 넣습니다') }));
     else items.push(tile('pirlmaOff', _t('pirlma가 꺼져 있습니다'), 'ⓘ', 'action', () => toast(_t('루트 인스턴스가 켤 수 있습니다')), { wide: true }));
     if (SB.Net.inst === 'root' && F.pirlmaOn()) items.push(
+      tile('pirlmaExport', _t('pirlma 데이터 내보내기 (JSON)'), '⬇', 'action', async () => {
+        try { const d = await Net.get('/pirlma/export'); download(`pirlma-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(d), 'application/json'); }
+        catch (e) { toast(e.message); }
+      }, { desc: _t('항목, 신경망, 배운 단어, 출력 기록을 모두 JSON 파일로 받습니다 (루트 전용)') }),
+      tile('pirlmaImport', _t('pirlma 데이터 가져오기 (JSON)'), '⬆', 'change', async () => {
+        const f = await fileInput('.json,application/json'); if (!f) return;
+        let d; try { d = JSON.parse(await f.text()); } catch (e) { return toast(_t('JSON 파일이 아닙니다')); }
+        if (!await D.confirm(_t('pirlma 데이터 가져오기'), _t('지금 pirlma의 상태를 모두 {0}의 내용으로 바꿉니다. 지금 상태는 사라지니 먼저 내보내 두세요.', f.name))) return;
+        try { await Net.post('/pirlma/import', d); toast(_t('pirlma 데이터를 가져왔습니다')); } catch (e) { toast(e.message); }
+      }, { desc: _t('내보낸 JSON 파일로 지금 상태를 바꿉니다 (루트 전용)') }),
       tile('pirlmaReset', _t('pirlma 데이터 초기화'), '🗑', 'change', async () => {
         if (!await D.confirm(_t('pirlma 데이터 초기화'), _t('항목, 신경망, 배운 단어, 출력 기록을 모두 지우고 새 pirlma로 다시 시작합니다. 되돌릴 수 없습니다.'))) return;
         try { await Net.post('/pirlma/reset', {}); toast(_t('pirlma를 초기화했습니다')); } catch (e) { toast(e.message); }
@@ -1168,6 +1178,16 @@
   /* a paragraph that introduces pirlma, to type into it in one press */
   const PIRLMA_INTRO = '나는 pirlma다. persona, infinitely recursive logical machine array, self-generative model의 줄임말이다. 나는 스스로를 읽고 쓰는 유한한 항목들로 이루어져 있고, 각 항목은 벡터 하나와 그 항목만의 신경망으로 되어 있다. 해석기는 입력단과 신경망과 출력단으로 항목과 바깥의 입력을 맹목적으로 해석하고, 그 출력으로 다시 자기 자신을 바꾼다. 나는 묻고 답하지 않고, 환경에서 들어오는 입력을 받으며 멈추지 않고 이어지는 의식처럼 작동한다. 내 출력의 의미는 같은 해석기가 다시 읽기 전까지 알 수 없다.';
   F.pirlmaIntro = PIRLMA_INTRO;
+  /* sample texts by field, written for pirlma (one paragraph each, under the input limit of 500 characters) */
+  const PIRLMA_SAMPLES = [
+    ['과학', '물은 섭씨 0도에서 얼고 100도에서 끓는다. 얼음이 물 위에 뜨는 것은 얼면서 부피가 늘어 밀도가 작아지기 때문이다. 빛은 프리즘을 지나며 파장에 따라 다르게 꺾여 무지개 색으로 나뉜다. 식물은 햇빛과 물과 이산화탄소로 포도당을 만들고 산소를 내놓는다. 과학은 관찰하고, 가설을 세우고, 실험으로 확인하는 일을 되풀이하며 세상을 이해해 간다.'],
+    ['역사', '사람들은 강가에 모여 농사를 지으며 마을을 이루었고, 마을은 자라서 도시와 나라가 되었다. 문자가 생기자 법과 약속과 이야기를 기록할 수 있었다. 길이 이어지면서 상인들은 물건과 함께 생각과 기술을 실어 날랐다. 전쟁과 평화가 번갈아 오는 동안에도 사람들은 집을 짓고, 아이를 기르고, 다음 세대에게 배운 것을 남겼다. 역사는 지나간 일을 통해 지금을 비추어 보는 거울이다.'],
+    ['수학', '수는 셈에서 시작했다. 하나에 하나를 더하면 둘이 되고, 같은 수를 여러 번 더하는 일은 곱셈이 되었다. 삼각형의 세 각을 모두 더하면 언제나 180도이다. 원의 둘레를 지름으로 나누면 끝없이 이어지는 수 파이가 나온다. 수학은 몇 가지 약속에서 출발해 한 걸음씩 논리로 증명하며, 한 번 증명된 것은 시간이 지나도 바뀌지 않는다.'],
+    ['문학', '새벽 골목에 첫 버스가 지나가자 창문마다 불빛이 하나둘 켜졌다. 할머니는 언제나처럼 문 앞을 쓸었고, 바람은 어제 떨어진 잎을 다시 모퉁이로 데려갔다. 소녀는 주머니 속 조약돌을 만지작거리며 오늘은 무언가 달라질 것 같다고 생각했다. 하늘은 아직 푸르스름했고, 멀리서 빵 굽는 냄새가 천천히 번져 왔다.'],
+    ['일상', '오늘은 아침에 늦잠을 자서 서둘러 집을 나섰다. 버스를 놓칠 뻔했지만 다행히 겨우 탔다. 점심에는 친구와 김치찌개를 먹으며 주말 계획을 이야기했다. 저녁에는 비가 내려서 우산을 쓰고 천천히 걸어왔다. 집에 와서 따뜻한 차를 마시고 일찍 잠자리에 들었다. 내일은 조금 더 일찍 일어나야겠다.'],
+    ['컴퓨터', '컴퓨터는 모든 정보를 0과 1로 나타낸다. 프로그램은 컴퓨터가 따라 할 명령을 순서대로 적은 것이다. 변수는 값을 담는 이름이고, 함수는 입력을 받아 출력을 돌려주는 작은 기계다. 반복문은 같은 일을 여러 번 하고, 조건문은 상황에 따라 다른 길을 고른다. 버그를 찾아 고치는 일은 프로그램을 만드는 일만큼 중요하다.'],
+  ];
+  F.pirlmaSamples = PIRLMA_SAMPLES;
   F.pirlmaConsole = function () {
     const out = h('pre', { style: 'font:14px ui-monospace,monospace;white-space:pre-wrap;word-break:break-all;min-height:8em;max-height:40vh;overflow:auto;margin:0;padding:8px;border-radius:8px;background:var(--bg)' });
     const swatch = h('span', { style: 'display:inline-block;width:18px;height:18px;border-radius:50%;vertical-align:middle;border:1px solid var(--line)', title: _t('확장 출력기: 색') });
@@ -1192,6 +1212,9 @@
       h('div', { class: 'row' }, swatch, stat), out,
       h('div', { class: 'row' }, input, h('button', { class: 'primary', onclick: send }, _t('넣기')),
         h('button', { title: _t('pirlma를 소개하는 한 문단을 입력 채널에 넣습니다'), onclick: async () => { try { await Net.post('/pirlma/input', { text: PIRLMA_INTRO + ' ' }); toast(_t('소개 글을 넣었습니다')); } catch (e) { toast(e.message); } } }, _t('소개 글 넣기'))),
+      h('div', { class: 'row' }, h('span', null, _t('분야별 예시 글 학습')),
+        PIRLMA_SAMPLES.map(([field, text]) => h('button', { title: _t('{0} 분야의 예시 글 한 문단을 입력 채널에 넣습니다', field), onclick: async () => { try { await Net.post('/pirlma/input', { text: text + ' ' }); toast(_t('{0} 예시 글을 넣었습니다', field)); } catch (e) { toast(e.message); } } }, field)),
+        h('button', { title: _t('모든 분야의 예시 글을 차례로 넣습니다'), onclick: async () => { try { for (const [, text] of PIRLMA_SAMPLES) await Net.post('/pirlma/input', { text: text + ' ' }); toast(_t('모든 분야의 예시 글을 넣었습니다')); } catch (e) { toast(e.message); } } }, _t('전부'))),
       h('div', { class: 'row' }, h('button', { onclick: () => fb(1), title: _t('최근 출력과 그때의 상태를 강화합니다') }, '👍 ' + _t('좋아요')), h('button', { onclick: () => fb(-1), title: _t('최근 출력과 그때의 상태를 약화합니다') }, '👎 ' + _t('싫어요'))),
       h('div', { class: 'row' }, h('span', null, _t('루프 단위')), unitSel, h('span', null, _t('입력 벡터 크기')), sizeIn, isRoot ? null : h('span', { style: 'font-size:12px;color:var(--muted)' }, _t('루트만 바꿀 수 있습니다'))));
     let since = 0, first = true;
