@@ -155,6 +155,11 @@ test('smooth viewport: antialiased from the edge points at screen resolution, th
   const og = R.aaUpscale({ w: 16, h: 1, data: g }, 4, 64, 4), levels = new Set();
   for (let i = 0; i < 64; i++) levels.add(og[(64 + i) * 4 + 3]);
   assert.ok(levels.size > 30, 'many alpha levels: ' + levels.size);
+  // the same work in slices: it yields after every row, and ends with the same picture
+  const it = R.aaSteps({ w: W, h: Hh, data: d }, s, W * s, Hh * s); let n = 0, step;
+  while (!(step = it.next()).done) n++;
+  assert.strictEqual(n, 3 * Hh + Hh * s, 'two diffusion passes and the edge pass over the canvas rows, then every screen row');
+  assert.deepStrictEqual(Array.from(step.value), Array.from(o));
 });
 
 test('display order: segObj segments always on top, their own order kept; ORD still orders within each group', () => {
