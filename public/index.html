@@ -4195,7 +4195,7 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
     for (const id of ids) {
       const g = stt.segs[id], s = R.sources.get(g.src);
       if (!s) throw new Error(_t('세그먼트 내용을 아직 받아오는 중입니다'));
-      if (s.t === 'o' && s.role === 'vobj') { toast(_t('가상 segObj는 일반 세그먼트로 바꿀 수 없습니다')); continue; }
+      // a virtual segObj made before it was committed with the canvas: it moves to the canvas the same way
       const nid = App.newId(); App.op('main', nid, 'NEW', [g.x, g.y, g.w, g.h, s]); App.op('virtual', id, 'DEL', []);
     }
     S.sel = []; S.selWorld = 'main'; App.changed();
@@ -4553,13 +4553,18 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
     const info = App.canvasInfo(), limit = info.segObj && info.segObj.limit, mime = f.type || guessMime(f.name);
     if ((limit && f.size > limit) || !SEGOBJ_TYPES.test(mime)) {
       // over the limit or not a supported format: a virtual segObj (the file on the server, no versioning)
-      const r = await Net.api('POST', `/canvases/${S.cid}/vobj?name=${encodeURIComponent(f.name)}&mime=${encodeURIComponent(mime)}`, f);
-      const ref = C.utf8.encode(JSON.stringify({ canvas: S.cid, id: r.id, size: r.size }));
-      const [p] = await pick(_t('가상 segObj를 놓을 위치를 찍으세요'), 1);
-      App.op('virtual', App.newId(), 'NEW', [Math.round(p[0]), Math.round(p[1]), 96, 96, { t: 'o', mime, name: f.name, role: 'vobj', data: ref }]);
+      await F.placeVobj(f, f.name, mime);
       toast(_t('용량 제한을 넘거나 지원하지 않는 형식이라 가상 segObj로 저장했습니다')); return;
     }
     await F.placeObject(f, 'segobj', 'main');
+  };
+  /** a virtual segObj: the file goes to the server's vobj store; its segment (a small reference to that file) is a
+      segment of the canvas like any other, committed with it (not the local virtual-segment layer) */
+  F.placeVobj = async function (file, name, mime, at) {
+    const r = await Net.api('POST', `/canvases/${S.cid}/vobj?name=${encodeURIComponent(name)}&mime=${encodeURIComponent(mime)}`, file);
+    const p = at || (await pick(_t('가상 segObj를 놓을 위치를 찍으세요'), 1))[0], id = App.newId();
+    App.op('main', id, 'NEW', [Math.round(p[0]), Math.round(p[1]), 96, 96, { t: 'o', mime, name, role: 'vobj', data: enc(JSON.stringify({ canvas: S.cid, id: r.id, size: r.size })) }]);
+    return id;
   };
   /* segObj 만들기: a format, and a file to upload if wanted. Without a file a segObj starts empty in that format: an
      empty text, a markdown heading, {} for JSON, an empty XML root, an empty plc feed, a blank white image, a blank
@@ -4600,9 +4605,7 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
       if (!/\.\w+$/.test(name)) name += '.' + ((/\.(\w+)$/.exec(file.name) || [])[1] || fmt.ext);
       const limit = info.segObj.limit;
       if (limit && file.size > limit) {
-        const r = await Net.api('POST', `/canvases/${S.cid}/vobj?name=${encodeURIComponent(name)}&mime=${encodeURIComponent(mime)}`, file);
-        const p = o.at || (await pick(_t('가상 segObj를 놓을 위치를 찍으세요'), 1))[0], id = App.newId();
-        App.op('virtual', id, 'NEW', [Math.round(p[0]), Math.round(p[1]), 96, 96, { t: 'o', mime, name, role: 'vobj', data: enc(JSON.stringify({ canvas: S.cid, id: r.id, size: r.size })) }]);
+        const id = await F.placeVobj(file, name, mime, o.at);
         toast(_t('용량 제한을 넘어 가상 segObj로 저장했습니다')); return id;
       }
       data = new Uint8Array(await file.arrayBuffer());
