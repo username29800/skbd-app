@@ -9,7 +9,7 @@
     angle: 60, angleUnit: 'deg', text: { size: 32, color: '#1b1b1b' },
     advas: { kind: 'flat', r: 6, color: '#1b1b1b', colors: '#e03131,#f08c00,#2f9e44,#1971c2,#7048e8', slope: 1, shuffle: false, rFn: 'r', pick: 'median', scribeGrow: 1, scribeShrink: 1, scribeK: 42 },
     calc: { expr: 'sin(x)', xr: [-10, 10], integ: false, ab: [0, 3.14159], w: 480, h: 320, angle: 'rad' },
-    autovp: { anchor: 'tl', kx: 2, ky: 2 }, vpStep: 40, zoomView: 'smooth', aaDist: 1, quiverLast: {}, segObjLimit: 0,
+    autovp: { anchor: 'tl', kx: 2, ky: 2 }, vpStep: 40, zoomView: 'smooth', aaDist: 1, exportScale: 2, quiverLast: {}, segObjLimit: 0,
   };
   const S = SB.S = {
     settings: JSON.parse(JSON.stringify(DEFAULTS)), info: null, canvases: [], cid: null,

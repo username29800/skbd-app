@@ -328,22 +328,45 @@
       virtual: S.vdoc ? S.vdoc.toJSON() : null,
     });
   };
+  /* image exports (png / jpeg / webp / pdf) of a canvas or a segment carry the smooth viewport AA: the picture is made
+     at the export scale (교환 › 이미지 내보내기 배율, default 2) with the AA distance of the viewport settings. .skbd /
+     .sbml keep the data itself. */
+  const aaDist = () => (S.settings.aaDist == null ? 1 : S.settings.aaDist);
+  const canvasOf = r => { const c = document.createElement('canvas'); c.width = r.w; c.height = r.h; c.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(r.data), r.w, r.h), 0, 0); return c; };
+  async function aaPicture(raster) {
+    const s = R.exportScale(raster.w, raster.h, S.settings.exportScale);
+    toast(_t('smooth viewport AA를 적용해 내보내는 중…'));
+    return { c: canvasOf(await R.aaRaster(raster, s, aaDist())), s };
+  }
   async function exportImage(fmt, name) {
     const stt = App.state(), vst = S.vdoc ? S.vdoc.state() : null;
     await R.ensure(stt.order.map(id => stt.segs[id].src));
     const bg = App.background();
-    const c = R.compose(stt, vst, bg);
-    if (fmt === 'pdf') return download(name + '.pdf', Exchange.pdf(c, bg), 'application/pdf');
+    // the raster segments composited at canvas resolution, AA at the export scale, the background under it and the
+    // segObj segments (always on top) drawn over it at the same scale
+    const base = document.createElement('canvas'); base.width = stt.w; base.height = stt.h;
+    const bgc = base.getContext('2d');
+    for (const x of [stt, vst]) if (x) R.drawState(bgc, x, { layer: 'base', smooth: 'pixel' });
+    const img = bgc.getImageData(0, 0, stt.w, stt.h);
+    const { c: aa, s } = await aaPicture({ w: stt.w, h: stt.h, data: img.data });
+    const c = document.createElement('canvas'); c.width = stt.w * s; c.height = stt.h * s;
+    const g = c.getContext('2d');
+    if (bg) { g.fillStyle = bg; g.fillRect(0, 0, c.width, c.height); }
+    g.drawImage(aa, 0, 0);
+    g.setTransform(s, 0, 0, s, 0, 0);
+    for (const x of [stt, vst]) if (x) R.drawState(g, x, { layer: 'top', scale: s });
+    if (fmt === 'pdf') return download(name + '.pdf', Exchange.pdf(c, bg, s), 'application/pdf');
     const blob = await new Promise(res => c.toBlob(res, 'image/' + fmt, 0.92));
     if (!blob || (fmt === 'webp' && blob.type !== 'image/webp')) throw new Error(_t('이 브라우저는 {0} 형식으로 저장하지 못합니다', fmt));
     download(name + '.' + (fmt === 'jpeg' ? 'jpg' : fmt), blob);
   }
-  /** a one-page PDF with the picture as JPEG (DCTDecode) */
-  Exchange.pdf = function (canvas, bg) {
+  /** a one-page PDF with the picture as JPEG (DCTDecode); scale: picture pixels per canvas pixel (the page keeps the
+      canvas's own size, 0.75 pt per canvas pixel) */
+  Exchange.pdf = function (canvas, bg, scale) {
     const tmp = document.createElement('canvas'); tmp.width = canvas.width; tmp.height = canvas.height;
     const g = tmp.getContext('2d'); g.fillStyle = bg || '#fff'; g.fillRect(0, 0, tmp.width, tmp.height); g.drawImage(canvas, 0, 0);
     const jpg = C.b64decode(tmp.toDataURL('image/jpeg', 0.92).split(',')[1]);
-    const W = tmp.width * 0.75, Hh = tmp.height * 0.75, enc = new TextEncoder();
+    const k = 0.75 / Math.max(1, scale || 1), W = tmp.width * k, Hh = tmp.height * k, enc = new TextEncoder();
     const objs = [], parts = [];
     let off = 0; const push = b => { parts.push(b); off += b.length; };
     push(enc.encode('%PDF-1.4\n%\xE2\xE3\xCF\xD3\n'));
@@ -371,9 +394,10 @@
       const d = Object.assign(header(kind), { [kind]: meta, raster: C.encodeSource(raster) });
       return download(`${safeName(name)}.${fmt}`, Exchange.encode(d, fmt));
     }
-    const c = document.createElement('canvas'); c.width = raster.w; c.height = raster.h;
-    c.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(raster.data), raster.w, raster.h), 0, 0);
-    if (fmt === 'pdf') return download(safeName(name) + '.pdf', Exchange.pdf(c, '#fff'));
+    let c, s = 1;
+    if (kind === 'segment') ({ c, s } = await aaPicture(raster)); // a segment: the smooth viewport AA at the export scale
+    else c = canvasOf(raster);
+    if (fmt === 'pdf') return download(safeName(name) + '.pdf', Exchange.pdf(c, '#fff', s));
     const blob = await new Promise(res => c.toBlob(res, 'image/' + fmt, 0.92));
     download(safeName(name) + '.' + (fmt === 'jpeg' ? 'jpg' : fmt), blob);
   }

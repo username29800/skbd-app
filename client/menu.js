@@ -167,6 +167,7 @@
         chg('expCanvas', _t('캔버스 내보내기'), '⬇', _t('skbd / sbml / png / jpeg / webp / pdf'), () => F().exportCanvas()),
         chg('expSeg', _t('세그먼트 내보내기'), '⬇▣', _t('선택한 세그먼트를 내보냅니다'), () => F().exportSegment()),
         chg('expSnip', _t('스니펫 내보내기'), '⬇✂', _t('스니펫을 골라 내보냅니다'), () => F().exportSnippet()),
+        choice('exportScale', _t('이미지 내보내기 배율 (smooth viewport AA)'), '×', () => st().exportScale || 2, v => { st().exportScale = v; }, () => [1, 2, 3, 4, 6, 8].map(k => [k, k + '×'])),
         chg('import', _t('가져오기'), '⬆', _t('skbd/sbml 캔버스·스니펫, 그 밖의 파일은 attachment 세그먼트'), () => F().importFile()),
         choice('storage', _t('데이터 저장 방식'), '💾', () => st().storage, v => { st().storage = v; F().storageChanged(); }, () => [['cache', 'cache-oriented'], ['file', 'file-oriented']]),
         act('saveClient', _t('저장 (클라이언트 sbml)'), '💾', () => F().saveClientFile()),
