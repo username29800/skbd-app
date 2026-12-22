@@ -273,6 +273,45 @@ test('the temporary stroke layer is cleared over the whole screen, whatever tran
   } finally { global.document = base; }
 });
 
+test('virtual segObj: on the server; only once downloaded, a local path for the preview and the external app, kept as client data', async () => {
+  const S = SB.S, F = SB.Features, Net = SB.Net;
+  const bytes = new TextEncoder().encode('hello local copy');
+  const rec = await Net.api('POST', `/canvases/${S.cid}/vobj?name=${encodeURIComponent('note.txt')}&mime=text%2Fplain`, bytes);
+  const ref = { canvas: S.cid, id: rec.id };
+  assert.strictEqual(F.vobjLocal(ref), null, 'not downloaded yet');
+  // before the download: no path, no preview, no app
+  const toasts = []; const t0 = SB.util.toast; SB.util.toast = m => toasts.push(m);
+  try { assert.strictEqual(await F.vobjSetPath(ref), null); } finally { SB.util.toast = t0; }
+  // the download (this browser cannot choose a place: a plain download) records it
+  const l = await F.vobjDownload(ref, 'note.txt', 'text/plain');
+  assert.ok(l.downloaded && l.size === bytes.length && l.serverAt === rec.at);
+  // the path, given by the user
+  const ask = SB.dialog.askText; SB.dialog.askText = async () => 'C:\\Users\\me\\Downloads\\note.txt';
+  try { assert.strictEqual((await F.vobjSetPath(ref)).path, 'C:\\Users\\me\\Downloads\\note.txt'); } finally { SB.dialog.askText = ask; }
+  // the preview reads the copy on this device (the picked file), not the server's
+  const file = new File(['hello local copy'], 'note.txt', { type: 'text/plain' });
+  global.showOpenFilePicker = async () => [{ name: 'note.txt', getFile: async () => file }];
+  try { const got = await F.vobjPickLocal(ref); assert.strictEqual(got, file); } finally { delete global.showOpenFilePicker; }
+  assert.strictEqual(F.vobjLocal(ref).local, 'note.txt');
+  // kept as client data (the data storage model): saved with the rest and read back
+  const saved = SB.App.collect();
+  assert.strictEqual(saved.vlocal[`${ref.canvas}/${ref.id}`].path, 'C:\\Users\\me\\Downloads\\note.txt');
+  S.vlocal = {}; SB.App.apply(JSON.parse(JSON.stringify(saved)));
+  assert.ok(F.vobjLocal(ref).downloaded, 'read back');
+  // the external app: its link with the path in it (remembered per file type)
+  const opened = []; const doc = global.document;
+  global.document = new Proxy(doc, { get: (t, k) => k === 'body' ? { append: a => opened.push(a) } : t[k] });
+  const realH = SB.util.h;
+  SB.dialog.askText = async () => 'vscode://file/{path}';
+  try {
+    await F.vobjExternal(ref, 'note.txt');
+    assert.strictEqual(S.settings.appLinks.txt, 'vscode://file/{path}');
+  } finally { SB.dialog.askText = ask; global.document = doc; }
+  assert.strictEqual(opened.length, 1, 'the app link was opened');
+  assert.strictEqual(F.vobjAppUrl('vscode://file/{path}', 'C:\\Users\\me\\My Docs\\a#1.txt'), 'vscode://file/C:/Users/me/My%20Docs/a%231.txt');
+  void realH;
+});
+
 test('.skbd encode / decode round trip of a canvas document', async () => {
   const X = SB.Exchange;
   const d = await X.canvasDoc();
