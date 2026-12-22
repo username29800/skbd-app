@@ -273,58 +273,67 @@ test('the temporary stroke layer is cleared over the whole screen, whatever tran
   } finally { global.document = base; }
 });
 
-test('virtual segObj: on the server; only once downloaded, a local path for the preview and the external app, kept as client data', async () => {
-  const S = SB.S, F = SB.Features, Net = SB.Net;
+test('over the size limit a segObj is a cached segObj: on the server, committed with the canvas', async () => {
+  const S = SB.S, App = SB.App, F = SB.Features, Net = SB.Net;
+  const c = await Net.post('/canvases', { name: 'limited', w: 800, h: 600, segObj: { limit: 16 } });
+  await App.refreshCanvases(); await App.openCanvas(c.id);
+  // an upload over the limit
+  const file = new File(['a file well over sixteen bytes'], 'clip.bin', { type: 'application/octet-stream' });
+  const id = await F.placeCached(file, 'clip.bin', 'application/octet-stream', [40, 40]);
+  assert.strictEqual(App.worldOf(id), 'main');
+  // a segObj that grows past the limit when it is saved (witmed, plc) becomes a cached one from then on
+  const small = await F.segObjSource('main', { t: 'o', mime: 'text/plain', name: 'a.txt', role: 'segobj', data: new TextEncoder().encode('short') });
+  assert.strictEqual(small.role, 'segobj', 'within the limit: a segObj');
+  const grown = await F.segObjSource('main', { t: 'o', mime: 'text/plain', name: 'a.txt', role: 'segobj', data: new TextEncoder().encode('now longer than sixteen bytes') });
+  assert.strictEqual(grown.role, 'cached');
+  assert.ok(await App.commit(true), 'committed');
+  const st = app.store.canvases.get(S.cid).state(), src = app.store.sources.get(st.segs[id].src);
+  assert.strictEqual(src.role, 'cached'); assert.strictEqual(src.name, 'clip.bin');
+  const ref = JSON.parse(new TextDecoder().decode(src.data));
+  assert.strictEqual((await Net.get(`/canvases/${ref.canvas}/cached`)).files.find(x => x.id === ref.id).name, 'clip.bin', 'the file on the server');
+});
+
+test('a cached segObj, once downloaded, loads as a virtual segObj (local only) with its path and linked app, kept as client data', async () => {
+  const S = SB.S, App = SB.App, F = SB.Features, Net = SB.Net;
   const bytes = new TextEncoder().encode('hello local copy');
-  const rec = await Net.api('POST', `/canvases/${S.cid}/vobj?name=${encodeURIComponent('note.txt')}&mime=text%2Fplain`, bytes);
+  const rec = await Net.api('POST', `/canvases/${S.cid}/cached?name=${encodeURIComponent('note.txt')}&mime=text%2Fplain`, bytes);
   const ref = { canvas: S.cid, id: rec.id };
   assert.strictEqual(F.vobjLocal(ref), null, 'not downloaded yet');
-  // before the download: no path, no preview, no app
-  const toasts = []; const t0 = SB.util.toast; SB.util.toast = m => toasts.push(m);
-  try { assert.strictEqual(await F.vobjSetPath(ref), null); } finally { SB.util.toast = t0; }
+  // before the download: no virtual segObj, no path
+  const t0 = SB.util.toast; SB.util.toast = () => {};
+  try { assert.strictEqual(await F.vobjLoad(ref, 'note.txt', 'text/plain', [10, 10]), null); assert.strictEqual(await F.vobjSetPath(ref), null); } finally { SB.util.toast = t0; }
   // the download (this browser cannot choose a place: a plain download) records it
   const l = await F.vobjDownload(ref, 'note.txt', 'text/plain');
   assert.ok(l.downloaded && l.size === bytes.length && l.serverAt === rec.at);
-  // the path, given by the user
+  // loaded as a virtual segObj: a local virtual segment, never committed (the server refuses one)
+  const vid = await F.vobjLoad(ref, 'note.txt', 'text/plain', [10, 10]);
+  assert.strictEqual(App.worldOf(vid), 'virtual');
+  assert.ok(!S.actions.some(a => String(a).includes(vid + '+NEW')), 'not among the changes to commit');
+  const vsrc = SB.Render.sources.get(App.state('virtual').segs[vid].src);
+  const rev = (await Net.get(`/canvases/${S.cid}`)).rev, ap = await Net.post(`/canvases/${S.cid}/approve`, { rev });
+  await assert.rejects(Net.post(`/canvases/${S.cid}/commit`, { approval: ap.approval, actions: ['zz+NEW:1,1,96,96,' + global.SBCodec.encodeSource(vsrc)] }), e => e.code === 'vobj-local');
+  // its path and linked app, given by the user
   const ask = SB.dialog.askText; SB.dialog.askText = async () => 'C:\\Users\\me\\Downloads\\note.txt';
   try { assert.strictEqual((await F.vobjSetPath(ref)).path, 'C:\\Users\\me\\Downloads\\note.txt'); } finally { SB.dialog.askText = ask; }
+  SB.dialog.askText = async () => 'vscode://file/{path}';
+  try { assert.strictEqual(await F.vobjSetApp(ref, 'note.txt'), 'vscode://file/{path}'); } finally { SB.dialog.askText = ask; }
   // the preview reads the copy on this device (the picked file), not the server's
   const file = new File(['hello local copy'], 'note.txt', { type: 'text/plain' });
   global.showOpenFilePicker = async () => [{ name: 'note.txt', getFile: async () => file }];
   try { const got = await F.vobjPickLocal(ref); assert.strictEqual(got, file); } finally { delete global.showOpenFilePicker; }
   assert.strictEqual(F.vobjLocal(ref).local, 'note.txt');
   // kept as client data (the data storage model): saved with the rest and read back
-  const saved = SB.App.collect();
-  assert.strictEqual(saved.vlocal[`${ref.canvas}/${ref.id}`].path, 'C:\\Users\\me\\Downloads\\note.txt');
-  S.vlocal = {}; SB.App.apply(JSON.parse(JSON.stringify(saved)));
+  const saved = App.collect();
+  const kept = saved.vlocal[`${ref.canvas}/${ref.id}`];
+  assert.strictEqual(kept.path, 'C:\\Users\\me\\Downloads\\note.txt'); assert.strictEqual(kept.appLink, 'vscode://file/{path}');
+  S.vlocal = {}; App.apply(JSON.parse(JSON.stringify(saved)));
   assert.ok(F.vobjLocal(ref).downloaded, 'read back');
-  // the external app: its link with the path in it (remembered per file type)
+  // the linked app opens with the path in it
   const opened = []; const doc = global.document;
   global.document = new Proxy(doc, { get: (t, k) => k === 'body' ? { append: a => opened.push(a) } : t[k] });
-  const realH = SB.util.h;
-  SB.dialog.askText = async () => 'vscode://file/{path}';
-  try {
-    await F.vobjExternal(ref, 'note.txt');
-    assert.strictEqual(S.settings.appLinks.txt, 'vscode://file/{path}');
-  } finally { SB.dialog.askText = ask; global.document = doc; }
+  try { await F.vobjExternal(ref, 'note.txt'); } finally { global.document = doc; }
   assert.strictEqual(opened.length, 1, 'the app link was opened');
   assert.strictEqual(F.vobjAppUrl('vscode://file/{path}', 'C:\\Users\\me\\My Docs\\a#1.txt'), 'vscode://file/C:/Users/me/My%20Docs/a%231.txt');
-  void realH;
-});
-
-test('a virtual segObj is a segment of the canvas: it commits to the server, and another pad gets it', async () => {
-  const S = SB.S, App = SB.App, F = SB.Features;
-  const file = new File(['big file stand-in'], 'clip.bin', { type: 'application/octet-stream' });
-  const id = await F.placeVobj(file, 'clip.bin', 'application/octet-stream', [40, 40]);
-  assert.strictEqual(App.worldOf(id), 'main', 'not the local virtual-segment layer');
-  assert.ok(await App.commit(true), 'committed');
-  const doc = await SB.Net.get(`/canvases/${S.cid}`);
-  const line = doc.history.find(l => l.includes(id + '+NEW:'));
-  assert.ok(line, 'in the server history');
-  const st = app.store.canvases.get(S.cid).state(), g = st.segs[id], src = app.store.sources.get(g.src);
-  assert.strictEqual(src.role, 'vobj'); assert.strictEqual(src.name, 'clip.bin');
-  const ref = JSON.parse(new TextDecoder().decode(src.data));
-  assert.strictEqual((await SB.Net.get(`/canvases/${ref.canvas}/vobj`)).files.find(x => x.id === ref.id).name, 'clip.bin', 'the file on the server');
 });
 
 test('.skbd encode / decode round trip of a canvas document', async () => {

@@ -3670,9 +3670,9 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
         sub('m-obj', 'segObj', '📦', () => segObjOn() ? [
           chg('objNew', _t('segObj 만들기'), '✚', _t('형식을 고르고, 원하면 올릴 파일도 고릅니다. 파일이 없으면 빈 segObj가 됩니다'), () => F().objCreate()),
           objOpen(_t('segObj 열기')),
-          chg('objUp', _t('파일 올리기'), '⬆', _t('파일을 고른 뒤 위치를 찍습니다 (용량 초과 시 가상 segObj)'), () => F().objUpload()),
+          chg('objUp', _t('파일 올리기'), '⬆', _t('파일을 고른 뒤 위치를 찍습니다 (용량 초과 시 cached segObj)'), () => F().objUpload()),
           chg('plcNew', _t('새 plc (Penless Canvas)'), '🗂', _t('피드형 segObj를 만듭니다'), () => F().plcNew()),
-          act('vobjList', _t('가상 segObj 목록'), '📦', () => F().vobjList()),
+          act('vobjList', _t('cached segObj 목록'), '📦', () => F().vobjList()),
         ] : [act('objNone', _t('segObj가 켜진 캔버스에서만 쓸 수 있습니다'), 'ⓘ', () => toast(_t('캔버스를 만들 때 segObj 지원을 켜세요')), { wide: true }), objOpen(_t('첨부 열기'))]),
       ]),
       sub('m-vp', _t('뷰포트'), '🔍', [
@@ -4195,7 +4195,7 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
     for (const id of ids) {
       const g = stt.segs[id], s = R.sources.get(g.src);
       if (!s) throw new Error(_t('세그먼트 내용을 아직 받아오는 중입니다'));
-      // a virtual segObj made before it was committed with the canvas: it moves to the canvas the same way
+      if (s.t === 'o' && s.role === 'vobj') { toast(_t('가상 segObj는 이 기기에만 남는 세그먼트입니다. 서버에는 cached segObj로 있습니다')); continue; }
       const nid = App.newId(); App.op('main', nid, 'NEW', [g.x, g.y, g.w, g.h, s]); App.op('virtual', id, 'DEL', []);
     }
     S.sel = []; S.selWorld = 'main'; App.changed();
@@ -4550,22 +4550,34 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
   const SEGOBJ_TYPES = /^(image\/(jpeg|png|bmp|gif|webp)|audio\/(mpeg|wav|x-wav|opus|ogg|x-ms-wma|midi|mid|aac|mp4|x-m4a)|video\/(mp4|quicktime|x-matroska|x-msvideo|webm)|text\/(plain|markdown|xml|html|javascript)|application\/(xml|pdf|json|x-sboard-plc))$/;
   F.objUpload = async function () {
     const f = await fileInput(''); if (!f) return;
-    const info = App.canvasInfo(), limit = info.segObj && info.segObj.limit, mime = f.type || guessMime(f.name);
+    const info = App.canvasInfo(); if (!info || !info.segObj) throw new Error(_t('segObj가 켜진 캔버스에서만 만들 수 있습니다'));
+    const limit = info.segObj.limit, mime = f.type || guessMime(f.name);
     if ((limit && f.size > limit) || !SEGOBJ_TYPES.test(mime)) {
-      // over the limit or not a supported format: a virtual segObj (the file on the server, no versioning)
-      await F.placeVobj(f, f.name, mime);
-      toast(_t('용량 제한을 넘거나 지원하지 않는 형식이라 가상 segObj로 저장했습니다')); return;
+      // over the limit (or a format segObj does not show): a cached segObj, the file kept on the server
+      await F.placeCached(f, f.name, mime);
+      toast(_t('용량 제한을 넘거나 지원하지 않는 형식이라 cached segObj로 등록했습니다. 내려받은 뒤 가상 segObj로 불러올 수 있습니다')); return;
     }
     await F.placeObject(f, 'segobj', 'main');
   };
-  /** a virtual segObj: the file goes to the server's vobj store; its segment (a small reference to that file) is a
-      segment of the canvas like any other, committed with it (not the local virtual-segment layer) */
-  F.placeVobj = async function (file, name, mime, at) {
-    const r = await Net.api('POST', `/canvases/${S.cid}/vobj?name=${encodeURIComponent(name)}&mime=${encodeURIComponent(mime)}`, file);
-    const p = at || (await pick(_t('가상 segObj를 놓을 위치를 찍으세요'), 1))[0], id = App.newId();
-    App.op('main', id, 'NEW', [Math.round(p[0]), Math.round(p[1]), 96, 96, { t: 'o', mime, name, role: 'vobj', data: enc(JSON.stringify({ canvas: S.cid, id: r.id, size: r.size })) }]);
+  /** a cached segObj: a segObj over the canvas's size limit. The file is kept on the server (data/vobj/), and its
+      segment, a small reference to that file, is a segment of the canvas, committed with it. It opens only as a
+      virtual segObj, after this client has downloaded it. */
+  const cachedRef = (canvas, r) => enc(JSON.stringify({ canvas, id: r.id, size: r.size }));
+  F.placeCached = async function (file, name, mime, at) {
+    const r = await Net.api('POST', `/canvases/${S.cid}/cached?name=${encodeURIComponent(name)}&mime=${encodeURIComponent(mime)}`, file);
+    const p = at || (await pick(_t('cached segObj를 놓을 위치를 찍으세요'), 1))[0], id = App.newId();
+    App.op('main', id, 'NEW', [Math.round(p[0]), Math.round(p[1]), 96, 96, { t: 'o', mime, name, role: 'cached', data: cachedRef(S.cid, r) }]);
     return id;
   };
+  /** a segObj's content as it is saved: past the canvas's size limit it becomes a cached segObj from then on */
+  async function segObjSource(world, src) {
+    const info = App.canvasInfo(), limit = info && info.segObj && info.segObj.limit;
+    if (world !== 'main' || src.role !== 'segobj' || !limit || src.data.length <= limit) return src;
+    const r = await Net.api('POST', `/canvases/${S.cid}/cached?name=${encodeURIComponent(src.name)}&mime=${encodeURIComponent(src.mime)}`, new Blob([src.data], { type: src.mime }));
+    toast(_t('용량 제한을 넘어 cached segObj로 등록했습니다. 내려받은 뒤 가상 segObj로 불러올 수 있습니다'));
+    return { t: 'o', mime: src.mime, name: src.name, role: 'cached', data: cachedRef(S.cid, r) };
+  }
+  F.segObjSource = segObjSource;
   /* segObj 만들기: a format, and a file to upload if wanted. Without a file a segObj starts empty in that format: an
      empty text, a markdown heading, {} for JSON, an empty XML root, an empty plc feed, a blank white image, a blank
      PDF page. Audio and video can't start empty, so they take a file. */
@@ -4605,8 +4617,8 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
       if (!/\.\w+$/.test(name)) name += '.' + ((/\.(\w+)$/.exec(file.name) || [])[1] || fmt.ext);
       const limit = info.segObj.limit;
       if (limit && file.size > limit) {
-        const id = await F.placeVobj(file, name, mime, o.at);
-        toast(_t('용량 제한을 넘어 가상 segObj로 저장했습니다')); return id;
+        const id = await F.placeCached(file, name, mime, o.at);
+        toast(_t('용량 제한을 넘어 cached segObj로 등록했습니다. 내려받은 뒤 가상 segObj로 불러올 수 있습니다')); return id;
       }
       data = new Uint8Array(await file.arrayBuffer());
     } else {
@@ -4644,25 +4656,26 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
     App.op('main', App.newId(), 'NEW', [Math.round(p[0]), Math.round(p[1]), 96, 96, { t: 'o', mime: 'application/x-sboard-plc', name: name.trim() + '.plc', role: 'segobj', data: C.utf8.encode(JSON.stringify({ posts: [] })) }]);
   };
   F.vobjList = async function () {
-    const r = await Net.get(`/canvases/${S.cid}/vobj`);
-    if (!r.files.length) { toast(_t('가상 segObj 파일이 없습니다')); return; }
-    const f = await D.choose(_t('가상 segObj (서버에 저장된 파일)'), r.files.map(x => ({ label: x.name, desc: `${x.mime} · ${x.size} B`, value: x }))); if (!f) return;
-    await vobjOpen({ canvas: S.cid, id: f.id }, f.name, f.mime);
+    const r = await Net.get(`/canvases/${S.cid}/cached`);
+    if (!r.files.length) { toast(_t('cached segObj 파일이 없습니다')); return; }
+    const f = await D.choose(_t('cached segObj (서버에 저장된 파일)'), r.files.map(x => ({ label: x.name, desc: `${x.mime} · ${x.size} B`, value: x }))); if (!f) return;
+    await cachedOpen({ canvas: S.cid, id: f.id }, f.name, f.mime);
   };
-  /* virtual segObj: the file stays on the server. Only once this client has downloaded it does it get a local path:
-     where the downloaded copy is, for the preview (read from that copy, not from the server) and for the client's
-     external app (an app link such as vscode://file/{path}). That record (S.vlocal) is client data, kept by the data
-     storage model (browser cache or the sbml file); a file handle the browser can keep goes to the browser cache only. */
+  /* cached segObj -> virtual segObj. The cached file stays on the server. Once this client has downloaded it, it can
+     be loaded as a virtual segObj: a local virtual segment (never committed) for the downloaded copy, with its path
+     (for the preview, read from that copy) and its linked app (an app link such as vscode://file/{path}). That record
+     (S.vlocal) is client data, kept by the data storage model (browser cache or the sbml file); a file handle the
+     browser can keep goes to the browser cache only. */
   const vkey = ref => `${ref.canvas}/${ref.id}`;
   const vhKey = ref => `sb:${Net.inst}:vh:${vkey(ref)}`;
   const extOf = name => (/\.([a-z0-9]{1,10})$/i.exec(name || '') || [, ''])[1].toLowerCase();
   F.vobjLocal = ref => S.vlocal[vkey(ref)] || null;
   function vlocalSet(ref, patch) { S.vlocal[vkey(ref)] = Object.assign({}, S.vlocal[vkey(ref)] || {}, patch); App.save(); return S.vlocal[vkey(ref)]; }
   /** the server's record of the file (name, size, when it was last uploaded) */
-  async function vobjRecord(ref) { const r = await Net.get(`/canvases/${ref.canvas}/vobj`); return r.files.find(x => x.id === ref.id) || null; }
+  async function vobjRecord(ref) { const r = await Net.get(`/canvases/${ref.canvas}/cached`); return r.files.find(x => x.id === ref.id) || null; }
   /** downloads the file and records it; where the browser lets the user choose the place, that place is kept */
   F.vobjDownload = async function (ref, name, mime) {
-    const r = await Net.api('GET', `/canvases/${ref.canvas}/vobj/${ref.id}`, undefined, { raw: true });
+    const r = await Net.api('GET', `/canvases/${ref.canvas}/cached/${ref.id}`, undefined, { raw: true });
     const blob = await r.blob(), rec = await vobjRecord(ref).catch(() => null);
     let handle = null;
     if (root.showSaveFilePicker) {
@@ -4710,7 +4723,7 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
     const f = await vobjLocalFile(ref); if (!f) return;
     const bytes = new Uint8Array(await f.arrayBuffer());
     const note = l.size != null && bytes.length !== l.size ? _t(' · 내려받은 파일과 크기가 다릅니다') : '';
-    viewer(name + ' (' + _t('로컬 사본') + note + ')', previewOf(bytes, f.type || mime, name), [h('button', { onclick: () => F.openSegmentRef(ref, name, mime) }, _t('돌아가기'))]);
+    viewer(name + ' (' + _t('로컬 사본') + note + ')', previewOf(bytes, f.type || mime, name), [h('button', { onclick: () => vobjOpen(ref, name, mime) }, _t('돌아가기'))]);
   };
   /** opens the downloaded copy in an app on this device, through the app's link (vscode://file/{path} and the like);
       the link is remembered per file type */
@@ -4719,45 +4732,71 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
     if (!l.path) { l = await F.vobjSetPath(ref); if (!l || !l.path) return; }
     const ext = extOf(name), links = S.settings.appLinks || (S.settings.appLinks = {});
     let tpl = l.appLink || links[ext];
-    if (!tpl) {
-      tpl = await D.askText(_t('.{0} 파일을 열 앱의 링크 ({path} 자리에 경로가 들어갑니다)', ext || '?'), '', { keyboard: false, hint: _t('예: vscode://file/{path} · obsidian://open?path={path} · 앱이 등록한 링크 형식을 쓰세요. 비우면 경로만 복사합니다') });
-      if (tpl == null) return;
-      tpl = tpl.trim();
-      if (tpl) { links[ext] = tpl; App.save(); }
-    }
+    if (!tpl) { tpl = await F.vobjSetApp(ref, name); if (tpl == null) return; }
     if (!tpl || !/^[a-z][a-z0-9+.-]*:/i.test(tpl) || /^(javascript|data|vbscript):/i.test(tpl)) {
       try { await navigator.clipboard.writeText(l.path); toast(_t('경로를 복사했습니다. 탐색기나 앱에서 붙여 넣으세요')); } catch (e) { toast(l.path, 8000); }
       return;
     }
     const a = h('a', { href: F.vobjAppUrl(tpl, l.path), rel: 'noopener' }); document.body.append(a); a.click(); a.remove(); // the browser asks before it opens the app
   };
+  /** the linked app of this virtual segObj: an app link with {path}; '' copies the path instead; null: cancelled.
+      Also remembered for its file type, as the default of the next ones. */
+  F.vobjSetApp = async function (ref, name) {
+    const l = F.vobjLocal(ref); if (!l || !l.downloaded) { toast(_t('먼저 내려받아야 연결 앱을 지정할 수 있습니다')); return null; }
+    const ext = extOf(name), links = S.settings.appLinks || (S.settings.appLinks = {});
+    const v = await D.askText(_t('.{0} 파일을 열 앱의 링크 ({path} 자리에 경로가 들어갑니다)', ext || '?'), l.appLink || links[ext] || '', { keyboard: false, hint: _t('예: vscode://file/{path} · obsidian://open?path={path} · 앱이 등록한 링크 형식을 쓰세요. 비우면 경로만 복사합니다') });
+    if (v == null) return null;
+    const tpl = v.trim();
+    if (tpl) links[ext] = tpl;
+    vlocalSet(ref, { appLink: tpl || null });
+    return tpl;
+  };
   /** an app link with the path in it (forward slashes, URL-escaped) */
   F.vobjAppUrl = (tpl, path) => tpl.split('{path}').join(encodeURI(String(path).replace(/\\/g, '/')).replace(/#/g, '%23').replace(/\?/g, '%3F'));
   F.vobjForgetLocal = async function (ref) { delete S.vlocal[vkey(ref)]; await SB.KV.del(vhKey(ref)); App.save(); };
-  F.openSegmentRef = (ref, name, mime) => vobjOpen(ref, name, mime);
+  const when = t => t ? new Date(t).toLocaleString() : '-';
+  const infoTable = rows => h('table', null, rows.map(([k, v]) => h('tr', null, h('th', { style: 'text-align:left;padding-right:12px' }, k), h('td', null, v))));
+  /** loads a downloaded cached segObj as a virtual segObj: a local virtual segment (this device only) */
+  F.vobjLoad = async function (ref, name, mime, at) {
+    const l = F.vobjLocal(ref); if (!l || !l.downloaded) { toast(_t('먼저 내려받아야 가상 segObj로 불러올 수 있습니다')); return null; }
+    const p = at || (await pick(_t('가상 segObj를 놓을 위치를 찍으세요'), 1))[0], id = App.newId();
+    App.op('virtual', id, 'NEW', [Math.round(p[0]), Math.round(p[1]), 96, 96, { t: 'o', mime, name, role: 'vobj', data: enc(JSON.stringify(ref)) }]);
+    App.changed && App.changed();
+    return id;
+  };
+  /** a cached segObj: the server's file; download, then load as a virtual segObj */
+  async function cachedOpen(ref, name, mime) {
+    const rec = await vobjRecord(ref).catch(() => null), l = F.vobjLocal(ref), done = l && l.downloaded;
+    const stale = done && rec && l.serverAt && rec.at > l.serverAt;
+    const body = h('div', { style: 'display:flex;flex-direction:column;gap:8px;padding:12px' },
+      h('div', null, _t('cached segObj는 캔버스의 용량 제한을 넘어 서버에 저장된 segObj입니다. 내려받은 뒤에만 가상 segObj로 불러와 이 기기에서 열 수 있습니다.')),
+      stale ? h('div', { class: 'err' }, _t('내려받은 뒤 서버 파일이 바뀌었습니다. 다시 내려받으세요')) : null,
+      infoTable([[_t('서버 파일'), rec ? `${rec.mime} · ${rec.size} B · ${when(rec.at)}` : _t('(서버에 없음)')], [_t('내려받음'), done ? when(l.downloaded) : _t('아직 안 받음')]]));
+    const again = fn => async () => { try { await fn(); } catch (e) { toast(e.message); } cachedOpen(ref, name, mime); };
+    viewer(name + ' (cached segObj)', body, [
+      h('button', { onclick: again(() => F.vobjDownload(ref, name, mime)) }, done ? _t('다시 내려받기') : _t('내려받기')),
+      done ? h('button', { class: 'primary', onclick: async () => { try { document.getElementById('viewer').classList.add('hidden'); const id = await F.vobjLoad(ref, name, mime); if (id) toast(_t('가상 segObj로 불러왔습니다. 열어서 경로와 연결 앱을 지정할 수 있습니다')); } catch (e) { toast(e.message); } } }, _t('가상 segObj로 불러오기')) : null,
+      h('button', { onclick: again(async () => { const f = await fileInput(''); if (!f) return; await Net.api('POST', `/canvases/${ref.canvas}/cached?id=${ref.id}&name=${encodeURIComponent(f.name)}&mime=${encodeURIComponent(f.type || guessMime(f.name))}`, f); toast(_t('파일을 교체했습니다')); }) }, _t('파일 교체')),
+    ]);
+  }
+  /** a virtual segObj (local): the downloaded copy of a cached segObj, its path and its linked app */
   async function vobjOpen(ref, name, mime) {
-    const rec = await vobjRecord(ref).catch(() => null), l = F.vobjLocal(ref);
-    const when = t => t ? new Date(t).toLocaleString() : '-';
-    const rows = [
-      [_t('서버 파일'), rec ? `${rec.mime} · ${rec.size} B · ${when(rec.at)}` : _t('(서버에 없음)')],
-      [_t('내려받음'), l && l.downloaded ? when(l.downloaded) : _t('아직 안 받음')],
-      [_t('로컬 파일'), l && l.local || '-'], [_t('경로'), l && l.path || '-'],
-    ];
+    const l = F.vobjLocal(ref), rec = await vobjRecord(ref).catch(() => null);
     const stale = l && l.downloaded && rec && l.serverAt && rec.at > l.serverAt;
     const body = h('div', { style: 'display:flex;flex-direction:column;gap:8px;padding:12px' },
-      h('div', null, _t('가상 segObj는 서버에 저장되어 있습니다. 내려받은 뒤에만 그 사본의 경로를 지정해 미리보기를 보거나 이 기기의 외부 앱으로 열 수 있습니다.')),
+      h('div', null, _t('가상 segObj는 이 기기에만 있는 세그먼트입니다. 내려받은 사본의 경로를 지정해 미리보기를 보거나, 연결 앱으로 열 수 있습니다.')),
       stale ? h('div', { class: 'err' }, _t('내려받은 뒤 서버 파일이 바뀌었습니다. 다시 내려받으세요')) : null,
-      h('table', null, rows.map(([k, v]) => h('tr', null, h('th', { style: 'text-align:left;padding-right:12px' }, k), h('td', null, v)))));
-    const done = l && l.downloaded;
+      infoTable([[_t('내려받음'), l && l.downloaded ? when(l.downloaded) : _t('아직 안 받음')], [_t('로컬 파일'), l && l.local || '-'], [_t('경로'), l && l.path || '-'], [_t('연결 앱'), l && l.appLink || (S.settings.appLinks || {})[extOf(name)] || '-']]));
     const again = fn => async () => { try { await fn(); } catch (e) { toast(e.message); } vobjOpen(ref, name, mime); };
-    viewer(name + ' (' + _t('가상 segObj') + ')', body, [
-      h('button', { onclick: again(() => F.vobjDownload(ref, name, mime)) }, done ? _t('다시 내려받기') : _t('내려받기')),
-      done ? h('button', { onclick: () => F.vobjPreview(ref, name, mime).catch(e => toast(e.message)) }, _t('미리보기 (로컬 사본)')) : null,
-      done ? h('button', { onclick: again(() => F.vobjPickLocal(ref)) }, _t('로컬 파일 고르기')) : null,
-      done ? h('button', { onclick: again(() => F.vobjSetPath(ref)) }, _t('경로 지정')) : null,
-      done ? h('button', { onclick: () => F.vobjExternal(ref, name).catch(e => toast(e.message)) }, _t('외부 앱으로 열기')) : null,
-      h('button', { onclick: again(async () => { const f = await fileInput(''); if (!f) return; await Net.api('POST', `/canvases/${ref.canvas}/vobj?id=${ref.id}&name=${encodeURIComponent(f.name)}&mime=${encodeURIComponent(f.type || guessMime(f.name))}`, f); toast(_t('파일을 교체했습니다')); }) }, _t('파일 교체')),
-    ]);
+    const done = l && l.downloaded;
+    viewer(name + ' (' + _t('가상 segObj') + ')', body, done ? [
+      h('button', { onclick: () => F.vobjPreview(ref, name, mime).catch(e => toast(e.message)) }, _t('미리보기 (로컬 사본)')),
+      h('button', { onclick: again(() => F.vobjPickLocal(ref)) }, _t('로컬 파일 고르기')),
+      h('button', { onclick: again(() => F.vobjSetPath(ref)) }, _t('경로 지정')),
+      h('button', { onclick: again(() => F.vobjSetApp(ref, name)) }, _t('연결 앱 지정')),
+      h('button', { onclick: () => F.vobjExternal(ref, name).catch(e => toast(e.message)) }, _t('외부 앱으로 열기')),
+      h('button', { onclick: again(() => F.vobjDownload(ref, name, mime)) }, _t('다시 내려받기')),
+    ] : [h('button', { onclick: again(() => F.vobjDownload(ref, name, mime)) }, _t('내려받기'))]);
   }
   function viewer(title, body, buttons) {
     const v = document.getElementById('viewer');
@@ -4801,6 +4840,7 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
     if (g.k !== 'o') { toast(_t('세그먼트 {0}: {1},{2} {3}×{4}', id, g.x, g.y, g.w, g.h)); return; }
     await R.ensure([g.src]);
     const s = R.sources.get(g.src); if (!s) { toast(_t('받아오는 중입니다')); return; }
+    if (s.role === 'cached') { const ref = JSON.parse(C.utf8.decode(s.data)); return cachedOpen(ref, s.name, s.mime); }
     if (s.role === 'vobj') { const ref = JSON.parse(C.utf8.decode(s.data)); return vobjOpen(ref, s.name, s.mime); }
     if (s.mime === 'application/x-sboard-plc') return plcOpen(world, id, s);
     const kind = F.previewKind(s.mime, s.name), dl = h('button', { onclick: () => download(s.name, new Blob([s.data], { type: 'application/octet-stream' })) }, _t('내려받기'));
@@ -4809,10 +4849,12 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
       let cur = id;
       SB.WitmedView.open({
         text: C.utf8.decode(s.data), name: s.name,
-        save: (text, name) => {
+        save: async (text, name) => {
           const now = App.state(world).segs[cur]; if (!now) throw new Error(_t('세그먼트가 없어졌습니다'));
           if (F.previewKind(guessMime(name), name) === 'xml') throw new Error(_t('XML 문서 이름으로는 저장할 수 없습니다'));
-          cur = replaceObject(world, cur, { t: 'o', mime: guessMime(name) === 'application/octet-stream' ? s.mime : guessMime(name), name, role: s.role, data: C.utf8.encode(text) });
+          const src = await segObjSource(world, { t: 'o', mime: guessMime(name) === 'application/octet-stream' ? s.mime : guessMime(name), name, role: s.role, data: C.utf8.encode(text) });
+          cur = replaceObject(world, cur, src);
+          if (src.role === 'cached') { SB.WitmedView.close && SB.WitmedView.close(); }
           return { version: App.world(world).length };
         },
       });
@@ -4840,7 +4882,9 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
       const text = await D.askText(_t('코멘트 (#번호로 다른 게시물 참조)'), '', { multiline: true });
       if (text == null && !segChoice) return;
       doc.posts.push({ seg: segChoice || null, text: text || '', at: Date.now() });
-      cur = replaceObject(world, cur, { t: 'o', mime: s.mime, name: s.name, role: s.role, data: C.utf8.encode(JSON.stringify(doc)) });
+      const src = await segObjSource(world, { t: 'o', mime: s.mime, name: s.name, role: s.role, data: C.utf8.encode(JSON.stringify(doc)) });
+      cur = replaceObject(world, cur, src);
+      if (src.role === 'cached') { document.getElementById('viewer').classList.add('hidden'); return; }
       render();
     };
     render();

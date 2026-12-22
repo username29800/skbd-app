@@ -161,9 +161,12 @@ function createApp(o) {
         const ref = e.params.slice(4).join(',');
         if (ref.startsWith('o:')) {
           const role = decodeURIComponent(ref.split(':')[3] || '');
-          if (role === 'segobj' && !c.segObj) err(400, 'segObj is not enabled on this canvas', 'segobj');
+          // segObj segments only on a canvas whose segObj support is on (a cached one too: a segObj over the size limit)
+          if ((role === 'segobj' || role === 'cached') && !c.segObj) err(400, 'segObj is not enabled on this canvas', 'segobj');
           const limit = c.segObj && c.segObj.limit;
-          if (role === 'segobj' && limit && ref.length * 3 / 4 > limit) err(413, 'over the segObj size limit: keep it as a virtual segObj', 'segobj-limit');
+          if (role === 'segobj' && limit && ref.length * 3 / 4 > limit) err(413, 'over the segObj size limit: it becomes a cached segObj', 'segobj-limit');
+          // a virtual segObj is a local virtual segment of one device: never committed
+          if (role === 'vobj') err(400, 'a virtual segObj stays on its device: commit the cached segObj instead', 'vobj-local');
         }
       }
       if (e.op === 'CAP' || e.op === 'DUP') fresh.add(e.seg);
@@ -401,7 +404,7 @@ function createApp(o) {
         return send(res, 200, canvasInfo(nc));
       }
       if (M === 'POST' && sub === 'gc') { inst.need_(who, 'sys/segment', c.id); finalizer.flushAll(); return send(res, 200, { removed: store.gc() }); }
-      if (sub === 'vobj') {
+      if (sub === 'cached' || sub === 'vobj') { // cached segObj files (data/vobj/, also at the old /vobj address)
         const dir = store.p('vobj', c.id);
         if (M === 'GET' && !P[3]) { inst.need_(who, 'sync/read', c.id); return send(res, 200, { files: readJSON(path.join(dir, 'index.json'), []) }); }
         if (M === 'GET' && P[3]) {
@@ -409,8 +412,9 @@ function createApp(o) {
           const list = readJSON(path.join(dir, 'index.json'), []), f = list.find(x => x.id === P[3]) || err(404, 'no such file');
           return send(res, 200, fs.readFileSync(path.join(dir, f.id)), { 'Content-Type': 'application/octet-stream', 'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(f.name)}` });
         }
-        if (M === 'POST') { // upload (or replace with ?id=): virtual segObj, no versioning
+        if (M === 'POST') { // upload (or replace with ?id=): a cached segObj's file, no versioning
           inst.need_(who, 'sync/write', c.id);
+          if (!c.segObj) err(400, 'segObj is not enabled on this canvas', 'segobj');
           const buf = await readBody(req), list = readJSON(path.join(dir, 'index.json'), []);
           const id = q.id && SAFE_ID.test(q.id) ? q.id : 'v' + crypto.randomBytes(8).toString('hex');
           fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, id), buf);
