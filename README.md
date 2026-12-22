@@ -8,6 +8,7 @@ point-and-flip 스케치보드. 입력단은 브라우저에서 여는 **단일 
 npm start          # public/index.html 빌드 후 서버 실행 (기본 https://localhost:8080)
 npm test           # 빌드 + 모든 테스트 (node만 사용)
 node server.js --hash-password > passwordinit   # 루트 첫 비밀번호 파일 만들기 (입력은 화면에 보이지 않음)
+node server.js --install-ca                      # 서버의 로컬 CA를 이 컴퓨터가 신뢰하게 설치 (Windows·macOS)
 ```
 
 | 환경 변수 | 기본값 | 뜻 |
@@ -15,7 +16,8 @@ node server.js --hash-password > passwordinit   # 루트 첫 비밀번호 파일
 | `PORT` | `8080` | 포트 |
 | `SB_HOST` | `0.0.0.0` | 바인드 주소. 같은 네트워크의 태블릿에서 쓰려면 그대로, 이 컴퓨터에서만 쓰려면 `127.0.0.1` |
 | `SB_DATA` | `./data` | 데이터 디렉터리 |
-| `SB_TLS_CERT` · `SB_TLS_KEY` | (없음) | HTTPS 인증서와 키(PEM). 없으면 `data/tls/`에 openssl로 자체 서명 인증서를 한 번 만듭니다 |
+| `SB_TLS_CERT` · `SB_TLS_KEY` | (없음) | HTTPS 인증서와 키(PEM, 예: mkcert로 만든 것). 없으면 서버 자신의 로컬 CA가 `data/tls/`에 인증서를 만듭니다 |
+| `SB_TLS_HOSTS` | (없음) | 서버 인증서에 더 넣을 이름이나 주소(쉼표로 구분). localhost, 이 컴퓨터 이름, LAN 주소는 자동으로 들어갑니다 |
 | `SB_HTTP` | (없음) | `1`이면 HTTPS 대신 HTTP. TLS를 처리하는 프록시 뒤에서만 쓰세요 |
 | `SB_TRUSTED_PROXIES` | (없음) | 허용할 프록시 주소(쉼표로 구분). 루트 인스턴스의 설정 › 보안에서도 더할 수 있습니다 |
 | `SB_SESSION_HOURS` | `12` | 로그인 세션 id가 유효한 시간 |
@@ -29,7 +31,7 @@ node server.js --hash-password > passwordinit   # 루트 첫 비밀번호 파일
 
 ### 보안
 
-- **HTTPS**: 서버는 HTTPS로 돕니다. 자체 서명 인증서를 쓰면 브라우저가 처음에 한 번 경고합니다. 쿠키에는 `Secure`가 붙습니다.
+- **HTTPS**: 서버는 HTTPS로 돕니다. 쿠키에는 `Secure`가 붙습니다. 인증서는 아래의 로컬 CA가 만들거나, `SB_TLS_CERT`·`SB_TLS_KEY`로 직접 지정합니다.
 - **루트 첫 비밀번호**: 루트 비밀번호가 없으면 서버가 실행되는 디렉터리의 `passwordinit` 파일(첫 줄에 평문 솔트, 둘째 줄에 scrypt 해시)을 첫 비밀번호로 씁니다. 파일이 없으면 서버 콘솔에서 평문 비밀번호를 입력받아(화면에 보이지 않음) 솔트를 넣어 해시합니다. 루트 비밀번호가 정해지기 전에는 서버가 요청을 받지 않습니다.
 - **모든 인스턴스에 비밀번호 필수**: 비밀번호가 없는 인스턴스는 루트 인스턴스에 로그인한 브라우저에서 열 때만 gas2 화면에 비밀번호 설정 폼이 나오고, 그 밖에는 403입니다. 비밀번호는 바꿀 수 있지만 없앨 수는 없습니다. 이 변경 전에 비밀번호 없이 만든 인스턴스도 루트가 비밀번호를 정해야 열립니다.
 - **세션**: gas2 로그인은 만료 기한이 있는 세션 id(기본 12시간)를 줍니다. 만료되면 gas2가 다시 비밀번호를 묻습니다. 비밀번호 확인과 해시는 모두 비동기입니다.
@@ -37,10 +39,27 @@ node server.js --hash-password > passwordinit   # 루트 첫 비밀번호 파일
 - **프록시**: 루트 인스턴스의 설정 › 보안이나 `SB_TRUSTED_PROXIES`에서 허용한 프록시를 거친 연결만 받습니다. 허용한 프록시에서 온 연결은 `X-Forwarded-For`에서 프록시가 아닌 마지막 주소를 클라이언트 주소로 봅니다(맨 앞 값은 클라이언트가 마음대로 쓸 수 있어 믿지 않음). 허용하지 않은 프록시 헤더가 붙은 연결은 거부합니다. 같은 컴퓨터의 터널(cloudflared 등)을 쓰면 `127.0.0.1`을 허용 프록시로 넣으세요. 이때 터널을 거친 연결은 루프백 예외를 받지 않습니다.
 - **루트의 보안 설정**: 루트 인스턴스는 메뉴 › 설정 › 보안에서 차단 목록을 보고, 차단을 풀거나 주소를 직접 차단하고, 허용 프록시를 더하거나 뺄 수 있습니다.
 
+### 신뢰되는 인증서 (경고 없이 접속하기)
+
+서버는 처음 켤 때 자신의 **로컬 CA**(`data/tls/ca.crt`)를 만들고, 그 CA로 서버 인증서를 발급합니다. 서버 인증서에는 `localhost`, `127.0.0.1`, 이 컴퓨터 이름, LAN 주소가 들어가고, 주소가 바뀌거나 만료가 가까워지면 같은 CA로 다시 발급합니다. 그래서 **기기마다 CA를 한 번만 설치**하면 그 뒤로는 경고가 뜨지 않습니다. openssl 같은 도구는 필요 없습니다(node만으로 만듦). PR #17에서 만든 자체 서명 인증서는 처음 켤 때 새 인증서로 바뀝니다.
+
+서버 콘솔에 CA 파일 경로와 SHA-256 지문이 찍힙니다. 기기에서 설치할 때 이 지문과 같은지 확인하세요. `ca-key.pem`은 서버 밖으로 옮기지 마세요.
+
+| 기기 | 설치 방법 |
+|---|---|
+| 서버를 켠 Windows PC | `node server.js --install-ca` (현재 사용자의 신뢰할 수 있는 루트 인증 기관에 넣고, Windows가 확인 창을 띄웁니다). 또는 `data\tls\ca.crt`를 더블클릭 › 인증서 설치 › 현재 사용자 › "신뢰할 수 있는 루트 인증 기관" |
+| Firefox (모든 OS) | Firefox는 자기 목록을 씁니다: 설정 › 개인 정보 및 보안 › 인증서 보기 › 인증 기관 › 가져오기 › `ca.crt` › "이 인증 기관이 웹 사이트를 식별하도록 신뢰" 체크 |
+| Chrome·Edge | Windows·macOS의 신뢰 목록을 따르므로 위의 OS 설치로 충분합니다 |
+| 다른 기기 (태블릿 등) | 그 기기에서 `https://<서버 주소>:8080/ca.crt`를 엽니다(이때만 경고를 한 번 넘김). Android: 설정 › 보안 › 암호화 및 사용자 인증 정보 › 인증서 설치 › CA 인증서. iPadOS: 받은 프로파일 설치 후 설정 › 일반 › 정보 › 인증서 신뢰 설정에서 켜기 |
+| macOS | `node server.js --install-ca` (로그인 키체인) |
+
+다른 방법으로, [mkcert](https://github.com/FiloSottile/mkcert)로 만든 인증서를 `SB_TLS_CERT`·`SB_TLS_KEY`로 지정해도 됩니다(`mkcert -install` 뒤 `mkcert localhost 127.0.0.1 <LAN 주소>`). 이때 다른 기기에는 mkcert의 rootCA를 설치합니다. `SB_TLS_CA`에 그 rootCA 경로를 주면 `/ca.crt`로도 내려받을 수 있습니다.
+
 ## 구조
 
 ```
 server.js              출력단: HTTP 라우팅, 커밋 프로토콜, 플립/이벤트(long polling), 스니펫, 테마
+server/x509.js         HTTPS용 로컬 CA와 서버 인증서 (node만으로 X.509 생성)
 server/store.js        data/ 저장 (원자적 쓰기, 캔버스 버퍼 세대, 압축 단계별 저장, 원본 GC)
 server/sync.js         openSyncCurrent 큐 / validSyncHead() / 1분 타임아웃, 2초 최종 적용
 server/instances.js    인스턴스, 비밀번호(scrypt + 솔트), capability, skbd-session (역할·계층)

@@ -4,7 +4,9 @@
  * sboard output end: a node.js web service with no dependencies beyond the runtime.
  *
  *   node server.js            PORT (8080), SB_HOST (0.0.0.0), SB_DATA (./data)
- *   HTTPS: SB_TLS_CERT / SB_TLS_KEY (PEM files), else data/tls/ (made with openssl, self-signed, on the first start);
+ *   HTTPS: SB_TLS_CERT / SB_TLS_KEY (PEM files, e.g. from mkcert), else the server's own local CA in data/tls/
+ *          (server/x509.js): install its ca.crt once per device (served at /ca.crt; `node server.js --install-ca` on
+ *          this computer) and no browser warns. SB_TLS_HOSTS: more names/addresses for the certificate.
  *          SB_HTTP=1 serves plain HTTP (only behind a proxy that does TLS)
  *   root's first password: ./passwordinit (the salt on the first line, the scrypt hash on the second) in the directory
  *          the server runs in, else typed on the console (hidden). `node server.js --hash-password` makes a passwordinit.
@@ -467,6 +469,8 @@ function createApp(o) {
         if (until) err(403, 'this address is dropped after too many failed logins', 'banned', { until, retryAfter: Math.ceil((until - Date.now()) / 1000) });
       }
       if (isApi) return await api(req, res, url);
+      // the local CA's certificate (public): devices install it once and trust this server's HTTPS
+      if (url.pathname === '/ca.crt' && o.tls && o.tls.ca) return send(res, 200, require('./server/x509.js').caDer(o.tls.ca), { 'Content-Type': 'application/x-x509-ca-cert', 'Content-Disposition': 'attachment; filename="sboard-ca.crt"' });
       if (req.method !== 'GET' && req.method !== 'HEAD') err(405, 'method not allowed');
       const parts = url.pathname.split('/').filter(Boolean);
       if (!parts.length || (parts.length === 1 && parts[0] === 'display')) return page(res);
@@ -554,30 +558,36 @@ async function rootFirstPassword(app) {
   await app.inst.setPassword(ROOT, pw);
   console.log('the root password is set.');
 }
-/** the TLS key and certificate: SB_TLS_KEY / SB_TLS_CERT, else data/tls/ (a self-signed one made with openssl once) */
+/** the TLS key and certificate: SB_TLS_KEY / SB_TLS_CERT, else the server's own local CA (data/tls/, made with node,
+    no openssl): a CA certificate to install once per device, and a server certificate it issues for every name and
+    address the server answers on (made again when those change) */
 function tlsFiles(dataDir) {
   if (process.env.SB_TLS_KEY || process.env.SB_TLS_CERT) {
     if (!process.env.SB_TLS_KEY || !process.env.SB_TLS_CERT) throw new Error('give both SB_TLS_KEY and SB_TLS_CERT');
-    return { key: fs.readFileSync(process.env.SB_TLS_KEY), cert: fs.readFileSync(process.env.SB_TLS_CERT) };
+    return { key: fs.readFileSync(process.env.SB_TLS_KEY), cert: fs.readFileSync(process.env.SB_TLS_CERT), ca: process.env.SB_TLS_CA ? fs.readFileSync(process.env.SB_TLS_CA) : null };
   }
-  const dir = path.join(dataDir, 'tls'), key = path.join(dir, 'key.pem'), cert = path.join(dir, 'cert.pem');
-  if (!fs.existsSync(key) || !fs.existsSync(cert)) {
-    fs.mkdirSync(dir, { recursive: true });
-    const ips = Object.values(require('os').networkInterfaces()).flat().filter(n => n && !n.internal && n.family === 'IPv4').map(n => 'IP:' + n.address);
-    const san = ['DNS:localhost', 'IP:127.0.0.1'].concat(ips).join(',');
-    try {
-      require('child_process').execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-sha256', '-days', '825', '-subj', '/CN=sboard', '-addext', 'subjectAltName=' + san, '-keyout', key, '-out', cert], { stdio: 'ignore' });
-      fs.chmodSync(key, 0o600);
-      console.log(`made a self-signed certificate in ${dir} (browsers will warn once; put a real one in SB_TLS_CERT / SB_TLS_KEY)`);
-    } catch (e) {
-      throw new Error('HTTPS needs a certificate: set SB_TLS_CERT and SB_TLS_KEY, install openssl, or run behind a TLS proxy with SB_HTTP=1');
-    }
-  }
-  return { key: fs.readFileSync(key), cert: fs.readFileSync(cert) };
+  const X = require('./server/x509.js');
+  const hosts = X.serverHosts(String(process.env.SB_TLS_HOSTS || '').split(',').map(x => x.trim()).filter(Boolean));
+  const t = X.ensureLocalCA(path.join(dataDir, 'tls'), hosts);
+  if (t.made.includes('ca')) console.log(`made the sboard local CA: ${t.files.ca}\n  install it once on each device (or open /ca.crt there) and browsers trust this server. On this computer: node server.js --install-ca`);
+  if (t.made.includes('cert')) console.log(`made the server certificate for: ${hosts.join(', ')}`);
+  return { key: t.key, cert: t.cert, ca: t.ca, caFile: t.files.ca };
+}
+/** installs the local CA into this computer's trust store (the user's own store; the system may ask to confirm) */
+function installCA(dataDir) {
+  const { execFileSync } = require('child_process');
+  const t = tlsFiles(dataDir);
+  if (!t.caFile) throw new Error('SB_TLS_CERT is set: install that certificate\'s CA yourself (e.g. mkcert -install)');
+  const run = (cmd, args) => execFileSync(cmd, args, { stdio: 'inherit' });
+  if (process.platform === 'win32') run('certutil', ['-user', '-addstore', 'Root', t.caFile]); // Windows asks to confirm
+  else if (process.platform === 'darwin') run('security', ['add-trusted-cert', '-r', 'trustRoot', '-k', path.join(require('os').homedir(), 'Library/Keychains/login.keychain-db'), t.caFile]);
+  else { console.log(`add ${t.caFile} to this system's trusted certificates (e.g. copy it to /usr/local/share/ca-certificates/sboard.crt and run update-ca-certificates)`); return; }
+  console.log(`installed ${t.caFile}. Firefox keeps its own list: Settings > Privacy & Security > Certificates > View Certificates > Authorities > Import (tick "identify websites").`);
 }
 
 if (require.main === module) {
   (async () => {
+    if (process.argv.includes('--install-ca')) return installCA(path.resolve(process.env.SB_DATA || path.join(__dirname, 'data')));
     if (process.argv.includes('--hash-password')) { // makes a passwordinit file's two lines
       const { hashPasswordAsync } = require('./server/instances.js');
       const h = await hashPasswordAsync(await askNewPassword('password'));
@@ -593,6 +603,10 @@ if (require.main === module) {
     app.server.listen(port, host, () => {
       console.log(`sboard output end: ${plain ? 'http' : 'https'}://${host === '0.0.0.0' ? 'localhost' : host}:${port}/  (display: /display, data: ${app.store.dir})`);
       if (plain) console.log('SB_HTTP=1: plain HTTP. Use it only behind a proxy that does TLS (and allow that proxy: SB_TRUSTED_PROXIES).');
+      else if (tls.ca) {
+        const fp = new (require('crypto').X509Certificate)(tls.ca).fingerprint256;
+        console.log(`devices that warn about the certificate: install the CA once (open /ca.crt on the device, or ${tls.caFile || 'SB_TLS_CA'})\n  its SHA-256 fingerprint (check it on the device's install screen): ${fp}`);
+      }
     });
     const stop = () => { app.finalizer.flushAll(); process.exit(0); };
     process.on('SIGINT', stop); process.on('SIGTERM', stop);
