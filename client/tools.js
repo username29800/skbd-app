@@ -264,6 +264,7 @@
     o.addEventListener('contextmenu', e => { if (S.settings.objMode) e.preventDefault(); });
     o.addEventListener('pointerdown', e => {
       if (S.ended || !S.doc) return;
+      R.aaInput(true); // new input: the smooth viewport AA waits
       o.setPointerCapture(e.pointerId);
       S.geom = false;
       if (S.explorer) { toast(_t('히스토리 탐색기를 닫으면 그릴 수 있습니다')); return; }
@@ -286,12 +287,13 @@
     o.addEventListener('pointermove', e => {
       if (down && !down.moved && Math.hypot(e.clientX - down.cx, e.clientY - down.cy) > 6) { down.moved = true; stopLong(); }
       if (!stroke) return;
+      R.aaInput();
       const evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
       for (const ev of evs) { const p = App.toCanvas(ev.clientX, ev.clientY); stroke.pts.push([p[0], p[1], performance.now() - stroke.t0]); }
       schedulePreview();
     });
     const up = e => {
-      stopLong();
+      stopLong(); R.aaInput(false);
       const d = down; down = null;
       if (d && d.verdict === 'consume') { stroke = null; pressT = null; if (e.type === 'pointerup') Tools.objUp(d.moved); App.render(); return; }
       if (d && d.verdict === 'quiet' && !d.moved) { stroke = null; pressT = null; clearOverlay(); App.render(); return; } // the tap only dropped the pick

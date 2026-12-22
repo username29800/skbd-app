@@ -260,14 +260,16 @@
      edge never fades toward black; then each screen pixel takes the bilinear alpha and colour, and near edge points the
      alpha is steepened so the edge is about one screen pixel wide wherever the canvas pixel's coverage puts it. Soft
      brushes (gradual alpha) keep their gradient. -> Uint8ClampedArray, ow x oh, screen pixel (i, j) at canvas pixel
-     ((i + 0.5) / scale - 0.5, (j + 0.5) / scale - 0.5) of src */
-  function aaUpscale(src, scale, ow, oh) {
+     ((i + 0.5) / scale - 0.5, (j + 0.5) / scale - 0.5) of src
+     aaSteps is the same work as a generator: it yields after every row, so a caller can spread it over many short
+     slices and drop it when new input arrives */
+  function* aaSteps(src, scale, ow, oh) {
     const W = src.w, Hh = src.h, D = src.data, N = W * Hh;
     const A = new Float32Array(N), C = new Float32Array(N * 3), has = new Uint8Array(N);
     for (let k = 0; k < N; k++) { const a = D[k * 4 + 3]; A[k] = a / 255; if (a) { has[k] = 1; C[k * 3] = D[k * 4]; C[k * 3 + 1] = D[k * 4 + 1]; C[k * 3 + 2] = D[k * 4 + 2]; } }
     for (let pass = 0; pass < 2; pass++) { // colour diffusion: two rings out from the ink
       const add = [];
-      for (let y = 0; y < Hh; y++) for (let x = 0; x < W; x++) {
+      for (let y = 0; y < Hh; y++, yield) for (let x = 0; x < W; x++) {
         const k = y * W + x; if (has[k]) continue;
         let wsum = 0, r = 0, g = 0, b = 0;
         for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
@@ -281,7 +283,7 @@
       for (let k = 0; k < N; k++) if (has[k] === 2) has[k] = 1;
     }
     const E = new Float32Array(N); // edge strength: the alpha range of the 3x3 around each pixel
-    for (let y = 0; y < Hh; y++) for (let x = 0; x < W; x++) {
+    for (let y = 0; y < Hh; y++, yield) for (let x = 0; x < W; x++) {
       let lo = 1, hi = 0;
       for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
         const xx = x + dx, yy = y + dy, a = xx < 0 || yy < 0 || xx >= W || yy >= Hh ? 0 : A[yy * W + xx];
@@ -308,8 +310,14 @@
         const o = (j * ow + i) * 4;
         out[o] = r / cw; out[o + 1] = g / cw; out[o + 2] = b / cw; out[o + 3] = a * 255;
       }
+      yield;
     }
     return out;
   }
-  return { blank, resize, over, merge, subtract, capture, filled, isEmpty, strokeRaster, samplePath, strokeWeights, softStroke, scribeRadius, scribeRadii, aaUpscale, compose, encodePNG, deflateRuns, crc32 };
+  /** aaSteps run to the end in one go */
+  function aaUpscale(src, scale, ow, oh) {
+    const it = aaSteps(src, scale, ow, oh);
+    for (;;) { const r = it.next(); if (r.done) return r.value; }
+  }
+  return { blank, resize, over, merge, subtract, capture, filled, isEmpty, strokeRaster, samplePath, strokeWeights, softStroke, scribeRadius, scribeRadii, aaSteps, aaUpscale, compose, encodePNG, deflateRuns, crc32 };
 });

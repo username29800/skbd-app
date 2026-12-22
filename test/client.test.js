@@ -269,6 +269,32 @@ test('a zoomed-in view shows the stretched canvas pixels smoothly by default, or
   assert.strictEqual(R.drawSmoothViewport(ctx, [], { scale: 4, ox: 0, oy: 0 }, { x: 0, y: 0, w: 10, h: 10 }, {}), false);
 });
 
+test('smooth viewport AA runs in short slices and waits while new input comes in', async () => {
+  const R = SB.Render, base = global.document, wait = ms => new Promise(r => setTimeout(r, ms));
+  const W = 40, Hh = 30, ink = new Uint8ClampedArray(W * Hh * 4);
+  for (let k = 0; k < W * Hh; k++) if (k % W > 20) { ink[k * 4] = 200; ink[k * 4 + 3] = 255; }
+  const fake = () => ({ width: 0, height: 0, getContext() { const c = this; return { translate() {}, save() {}, restore() {}, putImageData() {}, getImageData: (x, y, w, h) => ({ width: w, height: h, data: ink }) }; void c; } });
+  global.document = new Proxy(base, { get: (t, k) => k === 'createElement' ? (n => n === 'canvas' ? fake() : t.createElement(n)) : t[k] });
+  const onReady = R.onReady; let readies = 0; R.onReady = () => { readies++; };
+  try {
+    const st = { w: W, h: Hh, segs: {}, order: [] }, v = { scale: 6, ox: 0, oy: 0 }, r = { x: 0, y: 0, w: W, h: Hh };
+    const drawn = [], ctx = { save() {}, restore() {}, setTransform() {}, drawImage: (c) => drawn.push(c) };
+    R.aaInput(false); await wait(350); // no recent input
+    assert.strictEqual(R.drawSmoothViewport(ctx, [st], v, r, {}), false, 'not ready yet: drawn the usual way');
+    assert.ok(R.aaBusy(), 'the AA job started');
+    R.aaInput(true); // a pen down while it runs
+    assert.ok(!R.aaBusy(), 'new input drops the running job'); assert.ok(R.aaHeld());
+    assert.strictEqual(R.drawSmoothViewport(ctx, [st], v, r, {}), false); assert.ok(!R.aaBusy(), 'nothing starts while the pen is down');
+    R.aaInput(false); assert.ok(R.aaHeld(), 'held for a moment after the pen is up');
+    assert.strictEqual(R.drawSmoothViewport(ctx, [st], v, r, {}), false); assert.ok(!R.aaBusy());
+    await wait(350); assert.ok(!R.aaHeld()); assert.ok(readies > 0, 'a redraw is asked for once the input is quiet');
+    assert.strictEqual(R.drawSmoothViewport(ctx, [st], v, r, {}), false); assert.ok(R.aaBusy(), 'then it starts again');
+    for (let i = 0; i < 200 && R.aaBusy(); i++) await wait(10);
+    assert.ok(!R.aaBusy(), 'finished in slices');
+    assert.strictEqual(R.drawSmoothViewport(ctx, [st], v, r, {}), true, 'the AA picture is drawn'); assert.strictEqual(drawn.length, 1);
+  } finally { global.document = base; R.onReady = onReady; }
+});
+
 test('the temporary stroke layer is cleared over the whole screen, whatever transform the preview left (no afterimage)', async () => {
   const Tools = SB.Tools, base = global.document;
   // a 2D context that keeps its transform, as a browser's does, and records what each clearRect really covers

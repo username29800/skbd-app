@@ -108,23 +108,61 @@
      screen), the raster segments of the visible region are composited at canvas
      resolution and then antialiased at screen resolution from their edge points (SBRaster.aaUpscale); segObj segments
      are drawn on top as usual. The result is kept until the states, the view or the region change.
-     Returns false (nothing drawn) when it does not apply: then draw the usual way. */
-  let aaCache = null;
+     Returns false (nothing drawn) when it does not apply or is not ready yet: then draw the usual way. */
+  let aaCache = null, aaJob = null, aaRetry = null, aaLastInput = -Infinity, aaPenDown = false;
   const AA_MAX = 16e6; // screen pixels (a whole 4K screen fits): past this the usual smoothing is used
+  const AA_IDLE = 300, AA_SLICE = 8; // ms: quiet time after the last input before AA starts; work per slice
+  const now = () => (root.performance ? root.performance.now() : Date.now());
+  /* The AA is worked out in short slices (SBRaster.aaSteps yields after every row), so input is never blocked for
+     long. New input holds it off: a pen down, a stroke or a pen up drops a job that is running and nothing starts
+     again until the pen is up and AA_IDLE ms have passed with no input; meanwhile the view is drawn the usual way
+     (smooth) and the finished AA replaces it. */
+  Render.aaInput = function (down) {
+    aaLastInput = now();
+    if (down === true) aaPenDown = true; else if (down === false) aaPenDown = false;
+    if (aaJob) { aaJob.cancelled = true; aaJob = null; }
+    if (!aaPenDown) aaWake();
+  };
+  /** whether AA work is held off by input now */
+  Render.aaHeld = () => aaPenDown || now() - aaLastInput < AA_IDLE;
+  Render.aaBusy = () => !!aaJob;
+  function aaWake() { // render again once the input has been quiet long enough
+    clearTimeout(aaRetry);
+    aaRetry = setTimeout(() => { aaRetry = null; if (Render.onReady) Render.onReady(); }, Math.max(0, AA_IDLE - (now() - aaLastInput)) + 16);
+  }
+  function aaRun(job) {
+    if (job.cancelled) return;
+    const t0 = now();
+    while (now() - t0 < AA_SLICE) {
+      const r = job.it.next();
+      if (job.cancelled) return;
+      if (r.done) {
+        const out = document.createElement('canvas'); out.width = job.ow; out.height = job.oh;
+        out.getContext('2d').putImageData(new ImageData(r.value, job.ow, job.oh), 0, 0);
+        aaCache = { key: job.key, out }; aaJob = null;
+        if (Render.onReady) Render.onReady();
+        return;
+      }
+    }
+    setTimeout(() => aaRun(job), 0);
+  }
   Render.drawSmoothViewport = function (ctx, states, v, r, o) {
     states = states.filter(Boolean);
     const ow = Math.ceil(r.w * v.scale), oh = Math.ceil(r.h * v.scale);
     if (!(v.scale > 1) || !states.length || ow * oh > AA_MAX || typeof document === 'undefined') return false;
     const key = [v.scale, r.x, r.y, r.w, r.h].concat(states.map(st => st.w + 'x' + st.h + ';' + st.order.map(id => { const g = st.segs[id]; return id + ':' + g.src + ':' + g.x + ',' + g.y + (Render.drawable(g.src) ? '' : '?'); }).join('|'))).join('#');
     if (!aaCache || aaCache.key !== key) {
-      const comp = document.createElement('canvas'); comp.width = Math.max(1, r.w); comp.height = Math.max(1, r.h);
-      const cg = comp.getContext('2d'); cg.translate(-r.x, -r.y);
-      for (const st of states) Render.drawState(cg, st, { layer: 'base', smooth: 'pixel' });
-      const img = cg.getImageData(0, 0, comp.width, comp.height);
-      const px = root.SBRaster.aaUpscale({ w: img.width, h: img.height, data: img.data }, v.scale, ow, oh);
-      const out = document.createElement('canvas'); out.width = ow; out.height = oh;
-      out.getContext('2d').putImageData(new ImageData(px, ow, oh), 0, 0);
-      aaCache = { key, out };
+      if (aaJob && aaJob.key !== key) { aaJob.cancelled = true; aaJob = null; }
+      if (Render.aaHeld()) { if (!aaPenDown) aaWake(); return false; }
+      if (!aaJob) {
+        const comp = document.createElement('canvas'); comp.width = Math.max(1, r.w); comp.height = Math.max(1, r.h);
+        const cg = comp.getContext('2d'); cg.translate(-r.x, -r.y);
+        for (const st of states) Render.drawState(cg, st, { layer: 'base', smooth: 'pixel' });
+        const img = cg.getImageData(0, 0, comp.width, comp.height);
+        aaJob = { key, ow, oh, it: root.SBRaster.aaSteps({ w: img.width, h: img.height, data: img.data }, v.scale, ow, oh) };
+        const job = aaJob; setTimeout(() => aaRun(job), 0);
+      }
+      return false; // drawn the usual way until the AA is ready
     }
     ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.drawImage(aaCache.out, Math.round(v.ox), Math.round(v.oy)); ctx.restore();
     for (const st of states) Render.drawState(ctx, st, Object.assign({}, o, { layer: 'top' }));
