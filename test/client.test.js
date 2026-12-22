@@ -269,29 +269,37 @@ test('a zoomed-in view shows the stretched canvas pixels smoothly by default, or
   assert.strictEqual(R.drawSmoothViewport(ctx, [], { scale: 4, ox: 0, oy: 0 }, { x: 0, y: 0, w: 10, h: 10 }, {}), false);
 });
 
-test('smooth viewport AA runs in short slices and waits while new input comes in', async () => {
+test('smooth viewport AA: jobs in its own queue, in short slices, held while new input comes in', async () => {
   const R = SB.Render, base = global.document, wait = ms => new Promise(r => setTimeout(r, ms));
-  const W = 40, Hh = 30, ink = new Uint8ClampedArray(W * Hh * 4);
+  const W = 60, Hh = 40, ink = new Uint8ClampedArray(W * Hh * 4);
   for (let k = 0; k < W * Hh; k++) if (k % W > 20) { ink[k * 4] = 200; ink[k * 4 + 3] = 255; }
-  const fake = () => ({ width: 0, height: 0, getContext() { const c = this; return { translate() {}, save() {}, restore() {}, putImageData() {}, getImageData: (x, y, w, h) => ({ width: w, height: h, data: ink }) }; void c; } });
+  const fake = () => ({ width: 0, height: 0, getContext() { return { translate() {}, save() {}, restore() {}, putImageData() {}, getImageData: (x, y, w, h) => ({ width: w, height: h, data: ink }) }; } });
   global.document = new Proxy(base, { get: (t, k) => k === 'createElement' ? (n => n === 'canvas' ? fake() : t.createElement(n)) : t[k] });
   const onReady = R.onReady; let readies = 0; R.onReady = () => { readies++; };
   try {
-    const st = { w: W, h: Hh, segs: {}, order: [] }, v = { scale: 6, ox: 0, oy: 0 }, r = { x: 0, y: 0, w: W, h: Hh };
-    const drawn = [], ctx = { save() {}, restore() {}, setTransform() {}, drawImage: (c) => drawn.push(c) };
+    const st = { w: W, h: Hh, segs: {}, order: [] }, r = { x: 0, y: 0, w: W, h: Hh };
+    const drawn = [], ctx = { save() {}, restore() {}, setTransform() {}, drawImage: c => drawn.push(c) };
     R.aaInput(false); await wait(350); // no recent input
-    assert.strictEqual(R.drawSmoothViewport(ctx, [st], v, r, {}), false, 'not ready yet: drawn the usual way');
-    assert.ok(R.aaBusy(), 'the AA job started');
-    R.aaInput(true); // a pen down while it runs
-    assert.ok(!R.aaBusy(), 'new input drops the running job'); assert.ok(R.aaHeld());
-    assert.strictEqual(R.drawSmoothViewport(ctx, [st], v, r, {}), false); assert.ok(!R.aaBusy(), 'nothing starts while the pen is down');
+    // a draw registers a job and is drawn the usual way; a newer view replaces the queued job (one per target)
+    assert.strictEqual(R.drawSmoothViewport(ctx, [st], { scale: 9, ox: 0, oy: 0 }, r, { aaDist: 1 }), false);
+    assert.strictEqual(R.drawSmoothViewport(ctx, [st], { scale: 10, ox: 0, oy: 0 }, r, { aaDist: 2 }), false);
+    assert.strictEqual(R.aaQueue().length, 1, 'one job for the view'); assert.ok(/^10#/.test(R.aaQueue()[0].key));
+    // new input while it runs: held, keeping its progress
+    for (let i = 0; i < 50 && !R.aaQueue()[0].rows; i++) await wait(2);
+    R.aaInput(true);
+    const rows = R.aaQueue()[0].rows; assert.ok(rows > 0, 'it had started');
+    await wait(60);
+    assert.strictEqual(R.aaQueue()[0].rows, rows, 'no AA work while the pen is down');
     R.aaInput(false); assert.ok(R.aaHeld(), 'held for a moment after the pen is up');
-    assert.strictEqual(R.drawSmoothViewport(ctx, [st], v, r, {}), false); assert.ok(!R.aaBusy());
-    await wait(350); assert.ok(!R.aaHeld()); assert.ok(readies > 0, 'a redraw is asked for once the input is quiet');
-    assert.strictEqual(R.drawSmoothViewport(ctx, [st], v, r, {}), false); assert.ok(R.aaBusy(), 'then it starts again');
-    for (let i = 0; i < 200 && R.aaBusy(); i++) await wait(10);
-    assert.ok(!R.aaBusy(), 'finished in slices');
-    assert.strictEqual(R.drawSmoothViewport(ctx, [st], v, r, {}), true, 'the AA picture is drawn'); assert.strictEqual(drawn.length, 1);
+    await wait(30); assert.strictEqual(R.aaQueue()[0].rows, rows);
+    await wait(350); assert.ok(readies > 0, 'a redraw once the input is quiet');
+    for (let i = 0; i < 300 && R.aaBusy(); i++) await wait(10);
+    assert.ok(!R.aaBusy(), 'then it went on from where it stopped and finished');
+    assert.strictEqual(R.drawSmoothViewport(ctx, [st], { scale: 10, ox: 0, oy: 0 }, r, { aaDist: 2 }), true, 'the AA picture is drawn');
+    assert.strictEqual(drawn.length, 1);
+    // another AA distance is another picture
+    assert.strictEqual(R.drawSmoothViewport(ctx, [st], { scale: 10, ox: 0, oy: 0 }, r, { aaDist: 3 }), false);
+    for (let i = 0; i < 300 && R.aaBusy(); i++) await wait(10);
   } finally { global.document = base; R.onReady = onReady; }
 });
 

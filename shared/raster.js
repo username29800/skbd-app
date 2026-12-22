@@ -258,16 +258,18 @@
      RGBA). Edge points are the pixels where ink meets empty canvas (a 3x3 alpha range near full). Their colour is
      diffused outward first (every empty pixel next to ink takes the alpha-weighted colour of the ink around it), so the
      edge never fades toward black; then each screen pixel takes the bilinear alpha and colour, and near edge points the
-     alpha is steepened so the edge is about one screen pixel wide wherever the canvas pixel's coverage puts it. Soft
-     brushes (gradual alpha) keep their gradient. -> Uint8ClampedArray, ow x oh, screen pixel (i, j) at canvas pixel
+     alpha is steepened so the edge is `dist` screen pixels wide wherever the canvas pixel's coverage puts it (the AA
+     distance: default 1, at most one canvas pixel, i.e. `scale` screen pixels, where it is the plain bilinear edge).
+     Soft brushes (gradual alpha) keep their gradient. -> Uint8ClampedArray, ow x oh, screen pixel (i, j) at canvas pixel
      ((i + 0.5) / scale - 0.5, (j + 0.5) / scale - 0.5) of src
      aaSteps is the same work as a generator: it yields after every row, so a caller can spread it over many short
-     slices and drop it when new input arrives */
-  function* aaSteps(src, scale, ow, oh) {
+     slices and pause it when new input arrives */
+  function* aaSteps(src, scale, ow, oh, dist) {
     const W = src.w, Hh = src.h, D = src.data, N = W * Hh;
+    const s = Math.max(1, scale), aaw = Math.min(s, Math.max(0.25, dist == null ? 1 : +dist || 1)); // AA width, screen px
     const A = new Float32Array(N), C = new Float32Array(N * 3), has = new Uint8Array(N);
     for (let k = 0; k < N; k++) { const a = D[k * 4 + 3]; A[k] = a / 255; if (a) { has[k] = 1; C[k * 3] = D[k * 4]; C[k * 3 + 1] = D[k * 4 + 1]; C[k * 3 + 2] = D[k * 4 + 2]; } }
-    for (let pass = 0; pass < 2; pass++) { // colour diffusion: two rings out from the ink
+    for (let pass = 0; pass < 2; pass++) { // colour diffusion: two rings out from the ink (as far as the bilinear reach)
       const add = [];
       for (let y = 0; y < Hh; y++, yield) for (let x = 0; x < W; x++) {
         const k = y * W + x; if (has[k]) continue;
@@ -291,7 +293,7 @@
       }
       const t = Math.min(1, Math.max(0, (hi - lo - 0.5) / 0.4)); E[y * W + x] = t * t * (3 - 2 * t);
     }
-    const out = new Uint8ClampedArray(ow * oh * 4), s = Math.max(1, scale);
+    const out = new Uint8ClampedArray(ow * oh * 4);
     const at = (x, y) => (x < 0 || y < 0 || x >= W || y >= Hh ? -1 : y * W + x);
     for (let j = 0; j < oh; j++) {
       const v = (j + 0.5) / s - 0.5, y0 = Math.floor(v), fy = v - y0;
@@ -305,7 +307,7 @@
           a += A[k] * ws[n]; if (E[k] > e) e = E[k];
           if (has[k]) { cw += ws[n]; r += C[k * 3] * ws[n]; g += C[k * 3 + 1] * ws[n]; b += C[k * 3 + 2] * ws[n]; }
         }
-        if (e > 0) { const sharp = Math.min(1, Math.max(0, (a - 0.5) * s + 0.5)); a += (sharp - a) * e; }
+        if (e > 0) { const sharp = Math.min(1, Math.max(0, (a - 0.5) * s / aaw + 0.5)); a += (sharp - a) * e; }
         if (a <= 0 || !cw) continue;
         const o = (j * ow + i) * 4;
         out[o] = r / cw; out[o + 1] = g / cw; out[o + 2] = b / cw; out[o + 3] = a * 255;
@@ -315,8 +317,8 @@
     return out;
   }
   /** aaSteps run to the end in one go */
-  function aaUpscale(src, scale, ow, oh) {
-    const it = aaSteps(src, scale, ow, oh);
+  function aaUpscale(src, scale, ow, oh, dist) {
+    const it = aaSteps(src, scale, ow, oh, dist);
     for (;;) { const r = it.next(); if (r.done) return r.value; }
   }
   return { blank, resize, over, merge, subtract, capture, filled, isEmpty, strokeRaster, samplePath, strokeWeights, softStroke, scribeRadius, scribeRadii, aaSteps, aaUpscale, compose, encodePNG, deflateRuns, crc32 };
