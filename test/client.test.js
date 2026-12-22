@@ -258,6 +258,14 @@ test('strokes are kept inside the canvas: a pen off the edge does not grow the w
   assert.strictEqual(App.newInk(outside.r, outside.x, outside.y), null);
 });
 
+test('a zoomed-in view shows the stretched canvas pixels smoothly by default, or as crisp pixels', () => {
+  const R = SB.Render, st = { w: 10, h: 10, segs: {}, order: [] };
+  const seen = []; const ctx = { save() {}, restore() {}, set imageSmoothingEnabled(v) { seen.push(v); }, set imageSmoothingQuality(v) { seen.push(v); } };
+  R.drawState(ctx, st, { scale: 8 }); assert.deepStrictEqual(seen.splice(0), [true, 'high'], 'smooth by default');
+  R.drawState(ctx, st, { scale: 8, smooth: 'pixel' }); assert.deepStrictEqual(seen.splice(0), [false], 'crisp pixels');
+  assert.strictEqual(SB.App.DEFAULTS.zoomView, 'smooth');
+});
+
 test('the temporary stroke layer is cleared over the whole screen, whatever transform the preview left (no afterimage)', async () => {
   const Tools = SB.Tools, base = global.document;
   // a 2D context that keeps its transform, as a browser's does, and records what each clearRect really covers

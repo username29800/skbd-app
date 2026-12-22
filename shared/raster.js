@@ -170,12 +170,12 @@
   /* The scribe radius is not one value for the whole pen stroke. The stroke is the chain of short strokes between the
      pen's samples, and each one gets its own radius, worked out when it is made at the current pen position: from the
      time the pen spent and the distance it moved over that new short stroke and the k short strokes just before it in
-     time (default 8). A pause makes the next short strokes thick, a quick move thin, and a long stroke does not thin
+     time (default 42). A pause makes the next short strokes thick, a quick move thin, and a long stroke does not thin
      out for good.
      pts: [[x, y, ms since pen down], ...] -> radii[i] for the short stroke from pts[i - 1] to pts[i] (radii[0]: the
      first point alone). */
   function scribeRadii(pts, R, kGrow, kShrink, k) {
-    k = Math.max(0, Math.round(k == null ? 8 : +k));
+    k = Math.max(0, Math.round(k == null ? 42 : +k));
     const n = pts.length, radii = new Array(n).fill(0), len = [0];
     for (let i = 1; i < n; i++) len.push(Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]));
     let dist = 0;

@@ -65,7 +65,7 @@
           bool('a-shuffle', _t('색 순서 셔플'), '🔀', () => st().advas.shuffle, v => { st().advas.shuffle = v; }),
           num('a-sgrow', _t('scribe 굵어지는 속도'), '↗', () => st().advas.scribeGrow == null ? 1 : st().advas.scribeGrow, v => { st().advas.scribeGrow = v; }, { step: 0.1, min: 0.1, max: 20 }),
           num('a-sshrink', _t('scribe 가늘어지는 속도'), '↘', () => st().advas.scribeShrink == null ? 1 : st().advas.scribeShrink, v => { st().advas.scribeShrink = v; }, { step: 0.1, min: 0.1, max: 20 }),
-          num('a-sk', _t('scribe 굵기를 함께 계산할 이웃 조각 수 (k)'), 'k', () => st().advas.scribeK == null ? 8 : st().advas.scribeK, v => { st().advas.scribeK = Math.max(0, Math.round(v)); }, { step: 1, min: 0, max: 64 }),
+          num('a-sk', _t('scribe 굵기를 함께 계산할 이웃 조각 수 (k)'), 'k', () => st().advas.scribeK == null ? 42 : st().advas.scribeK, v => { st().advas.scribeK = Math.max(0, Math.round(v)); }, { step: 1, min: 0, max: 64 }),
         ] : [act('a-none', _t('advas 캔버스에서만 쓸 수 있습니다'), 'ⓘ', () => toast(_t('캔버스 메뉴에서 advas로 전환하거나 advas 캔버스를 만드세요')), { wide: true })]),
       ]),
       sub('m-tools', _t('그림 도구'), '📐', [
@@ -143,6 +143,7 @@
         ] : [act('objNone', _t('segObj가 켜진 캔버스에서만 쓸 수 있습니다'), 'ⓘ', () => toast(_t('캔버스를 만들 때 segObj 지원을 켜세요')), { wide: true }), objOpen(_t('첨부 열기'))]),
       ]),
       sub('m-vp', _t('뷰포트'), '🔍', [
+        choice('zoomView', _t('확대 표시'), '▦', () => st().zoomView || 'smooth', v => { st().zoomView = v; App.render(); }, () => [['smooth', _t('부드럽게')], ['pixel', _t('픽셀 그대로')]]),
         sub('m-vpm', 'viewport', '⬚', [
           num('vpw', _t('뷰포트 너비'), '↔', () => F().vpSize().w, v => { F().vpSize().w = Math.max(8, Math.round(v)); F().vpDraft(); }, { step: st().vpStep, min: 8, steps: [10, 40, 100] }),
           num('vph', _t('뷰포트 높이'), '↕', () => F().vpSize().h, v => { F().vpSize().h = Math.max(8, Math.round(v)); F().vpDraft(); }, { step: st().vpStep, min: 8, steps: [10, 40, 100] }),
