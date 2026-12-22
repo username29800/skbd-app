@@ -135,6 +135,28 @@ test('scribe radius per short stroke: the new one and the k before it, not the w
   assert.notDeepStrictEqual(R.scribeRadii(pts, 10, 1, 1), r);
 });
 
+test('smooth viewport: antialiased from the edge points at screen resolution, the colour diffused, soft gradients kept', () => {
+  // a hard edge with canvas-style coverage (a slanted half-plane), red ink
+  const W = 8, Hh = 8, d = new Uint8ClampedArray(W * Hh * 4);
+  for (let y = 0; y < Hh; y++) for (let x = 0; x < W; x++) {
+    const c = Math.min(1, Math.max(0, x + 0.5 - (y + 0.5) * 0.5 - 1.5)), k = (y * W + x) * 4;
+    d[k] = 200; d[k + 1] = 20; d[k + 2] = 20; d[k + 3] = Math.round(c * 255);
+  }
+  const s = 8, o = R.aaUpscale({ w: W, h: Hh, data: d }, s, W * s, Hh * s);
+  assert.strictEqual(o.length, W * s * Hh * s * 4);
+  for (const row of [10, 30, 50]) { // every row: the edge is about one screen pixel wide (bilinear alone: about eight)
+    let partial = 0; for (let i = 0; i < W * s; i++) { const a = o[(row * W * s + i) * 4 + 3]; if (a > 0 && a < 255) partial++; }
+    assert.ok(partial >= 1 && partial <= 2, 'row ' + row + ': ' + partial + ' partial pixels');
+  }
+  for (let k = 0; k < o.length; k += 4) if (o[k + 3]) assert.deepStrictEqual([o[k], o[k + 1], o[k + 2]], [200, 20, 20], 'no dark fringe');
+  // a soft brush: alpha falling slowly over many pixels stays a gradient
+  const g = new Uint8ClampedArray(16 * 1 * 4);
+  for (let x = 0; x < 16; x++) { g[x * 4] = 10; g[x * 4 + 3] = Math.round(255 * (1 - x / 15)); }
+  const og = R.aaUpscale({ w: 16, h: 1, data: g }, 4, 64, 4), levels = new Set();
+  for (let i = 0; i < 64; i++) levels.add(og[(64 + i) * 4 + 3]);
+  assert.ok(levels.size > 30, 'many alpha levels: ' + levels.size);
+});
+
 test('display order: segObj segments always on top, their own order kept; ORD still orders within each group', () => {
   const st = { order: ['a', 'o1', 'b', 'o2', 'c'], segs: { a: {}, o1: { k: 'o' }, b: {}, o2: { k: 'o' }, c: {} } };
   const top = (id, g) => g.k === 'o';
