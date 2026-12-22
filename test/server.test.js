@@ -333,6 +333,20 @@ test('HTTPS with the local CA: trusted once the CA is, cookies Secure, the CA se
   } finally { await app.close(); }
 });
 
+test('cached segObj: only on a segObj canvas; a virtual segObj is never committed', async () => {
+  const { app, call } = await boot();
+  try {
+    const plain = (await call('GET', '/api/hello')).body.rootCanvas;
+    assert.strictEqual((await call('POST', `/api/canvases/${plain}/cached?name=a.bin`, {})).body.code, 'segobj', 'no file store without segObj');
+    const obj = (await call('POST', '/api/canvases', { name: 'o', segObj: { limit: 8 } })).body.id;
+    const src = role => C.encodeSource({ t: 'o', mime: 'application/octet-stream', name: 'a.bin', role, data: new TextEncoder().encode('{}') });
+    const commit = async (cid, ops) => { const rev = (await call('GET', `/api/canvases/${cid}`)).body.rev; const a = await call('POST', `/api/canvases/${cid}/approve`, { rev }); return call('POST', `/api/canvases/${cid}/commit`, { approval: a.body.approval, ops }); };
+    assert.strictEqual((await commit(plain, ['c1+NEW:0,0,96,96,' + src('cached')])).body.code, 'segobj');
+    assert.strictEqual((await commit(obj, ['c1+NEW:0,0,96,96,' + src('cached')])).status, 200);
+    assert.strictEqual((await commit(obj, ['v1+NEW:0,0,96,96,' + src('vobj')])).body.code, 'vobj-local');
+  } finally { await app.close(); }
+});
+
 test('segment transforms make new sources; a compaction isolates their inputs and the GC after it removes them', async () => {
   const { app, call } = await boot({ finalDelay: 20 });
   try {
