@@ -197,7 +197,7 @@
       const r = await fetch('/api' + path, { method, headers, body: data, credentials: 'same-origin' });
       if (o.raw) { if (!r.ok) throw Object.assign(new Error('HTTP ' + r.status), { status: r.status }); return r; }
       let j = null; try { j = await r.json(); } catch (e) { /* not JSON */ }
-      if (!r.ok) throw Object.assign(new Error((j && j.error) || ('HTTP ' + r.status)), { status: r.status, code: j && j.code, retryAfter: j && j.retryAfter });
+      if (!r.ok) throw Object.assign(new Error((j && j.error) || ('HTTP ' + r.status)), { status: r.status, code: j && j.code, retryAfter: j && j.retryAfter, until: j && j.until });
       return j;
     },
     get(p) { return this.api('GET', p); }, post(p, b, o) { return this.api('POST', p, b || {}, o); }, del(p) { return this.api('DELETE', p); },

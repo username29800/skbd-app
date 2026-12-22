@@ -5,7 +5,9 @@
  *
  *   instance id   a random food word + 4 digits ("mango4821"), unique among active instances; the root instance is "root"
  *                 (the base URL, the only one whose screen is linked to the output end)
- *   password      salted scrypt hash in data/cred/<id>.json; needed to enter and to terminate the instance
+ *   password      salted scrypt hash in data/cred/<id>.json; every instance needs one (an instance without one opens
+ *                 only for the root session, to set it); needed to enter and to terminate the instance
+ *   session       a sign-in gives a session id with an expiry (SESSION_MS, the cookie's Max-Age too)
  *   capabilities  normal mode: per instance, set from the root instance
  *                 sync/read sync/write sys/segment sys/canvas sys/destructive
  *   session mode  capabilities come from the instance's role space (data/cred/role/<id>.json): { role, caps, scope }
@@ -77,6 +79,11 @@ class LoginGate {
   }
 }
 
+/** the async hash (the password's crypto never blocks the server) */
+function hashPasswordAsync(pw, salt) {
+  salt = salt || crypto.randomBytes(16).toString('hex');
+  return new Promise((resolve, reject) => crypto.scrypt(String(pw), salt, 32, (e, h) => e ? reject(e) : resolve({ algo: 'scrypt', salt, hash: h.toString('hex') })));
+}
 function hashPassword(pw, salt) {
   salt = salt || crypto.randomBytes(16).toString('hex');
   return { algo: 'scrypt', salt, hash: crypto.scryptSync(String(pw), salt, 32).toString('hex') };
@@ -99,15 +106,19 @@ function checkPasswordAsync(pw, cred) {
 const uniq = a => Array.from(new Set(a));
 const maskScope = (scope, by) => by.includes('*') ? uniq(scope) : uniq(scope.includes('*') ? by : scope.filter(s => by.includes(s)));
 
+const SESSION_MS = 12 * 3600e3;
+const MIN_PASSWORD = 4;
 class Instances {
-  constructor(store) {
+  /** o.sessionMs: how long a session id lives (default 12 h) */
+  constructor(store, o) {
+    this.sessionMs = (o && o.sessionMs) || SESSION_MS; this.now = () => Date.now();
     this.store = store;
     this.file = store.p('instances.json');
     this.list = readJSON(this.file, {});
     this.settingsFile = store.p('settings.json');
     this.settings = Object.assign({ session: false, autoFlip: true, rootCanvas: null }, readJSON(this.settingsFile, {}));
     if (!this.list[ROOT]) this.list[ROOT] = { id: ROOT, name: 'root', created: Date.now(), caps: CAPS.slice(), variant: 'integrated', parent: null };
-    this.tokens = new Map(); // token -> { inst, at }
+    this.tokens = new Map(); // session id -> { inst, at, exp }
     this.builds = new Map(); // builder -> temporary role space { caps: Set, scope: Set, selected, override }
     this.gate = new LoginGate(); // gas2's login limit
     this.save();
@@ -149,30 +160,50 @@ class Instances {
     if (id === ROOT) err(400, 'the root instance keeps every capability');
     this.need(id).caps = uniq((caps || []).filter(c => CAPS.includes(c))); this.save();
   }
-  /** the root instance has its password: until then gas2 asks for one and nothing else is open */
+  /** the root instance has its password (set at the server's start: passwordinit or the console) */
   rootReady() { return this.hasPassword(ROOT); }
-  setPassword(id, pw) {
+  /** every instance keeps a password: it can be changed, never removed */
+  async setPassword(id, pw) {
     this.need(id);
-    if (id === ROOT && (pw == null || pw === '')) err(400, 'the root instance keeps a password', 'root-password');
-    if (pw == null || pw === '') fs.rmSync(this.credFile(id), { force: true });
-    else writeJSON(this.credFile(id), hashPassword(pw));
+    if (pw == null || pw === '') err(400, 'every instance keeps a password', 'password-required');
+    if (String(pw).length < MIN_PASSWORD) err(400, `a password needs at least ${MIN_PASSWORD} characters`, 'password-short');
+    writeJSON(this.credFile(id), await hashPasswordAsync(pw));
+    for (const [t, v] of this.tokens) if (v.inst === id) this.tokens.delete(t); // every session of the instance ends
+  }
+  /** the stored hash as it is (passwordinit: a salt and a scrypt hash) */
+  setPasswordHash(id, salt, hash) {
+    this.need(id);
+    if (!/^[^\s]{1,200}$/.test(salt) || !/^[0-9a-f]{64}$/i.test(hash)) err(400, 'passwordinit: a salt on the first line, the 64-digit hex scrypt hash on the second', 'passwordinit');
+    writeJSON(this.credFile(id), { algo: 'scrypt', salt, hash: hash.toLowerCase() });
     for (const [t, v] of this.tokens) if (v.inst === id) this.tokens.delete(t);
   }
-  /** -> token (also for instances without a password) */
-  /** trusted: the server's own sign-in with a password it was just given to set (not a guess), outside the limit */
-  async login(id, pw, client, trusted) {
-    this.need(id);
-    if (this.hasPassword(id) && !trusted) this.gate.check(id, client); // every try counts, right or wrong
-    if (!(await checkPasswordAsync(pw, this.cred(id)))) err(403, 'wrong password', 'password');
+  /** a new session id for the instance (after the password was checked or just set) */
+  session(id) {
+    const t = this.now();
+    for (const [k, v] of this.tokens) if (v.exp <= t) this.tokens.delete(k); // expired ones go
     const token = crypto.randomBytes(24).toString('base64url');
-    this.tokens.set(token, { inst: id, at: Date.now() });
+    this.tokens.set(token, { inst: id, at: t, exp: t + this.sessionMs });
     return token;
   }
+  /** -> session id. trusted: the server's own sign-in with a password it was just given (not a guess), outside the limit */
+  async login(id, pw, client, trusted) {
+    this.need(id);
+    if (!this.hasPassword(id)) err(403, 'this instance has no password yet: the root sets it first', 'no-password');
+    if (!trusted) this.gate.check(id, client); // every try counts, right or wrong
+    if (!(await checkPasswordAsync(pw, this.cred(id)))) err(403, 'wrong password', 'password');
+    return this.session(id);
+  }
+  /** a live session of the instance (an instance without a password has none) */
   authed(id, token) {
-    if (!this.get(id)) return false;
-    if (!this.hasPassword(id)) return true;
+    if (!this.get(id) || !this.hasPassword(id)) return false;
     const t = token && this.tokens.get(token);
+    if (t && t.exp <= this.now()) { this.tokens.delete(token); return false; }
     return !!(t && t.inst === id);
+  }
+  /** any live session among the request's cookies (sb_<instance>) */
+  anySession(cookies) {
+    for (const k in cookies) if (k.startsWith('sb_') && this.authed(k.slice(3), cookies[k])) return true;
+    return false;
   }
 
   /* ---------- capabilities ---------- */
@@ -284,4 +315,4 @@ class Instances {
   setSession(on) { this.settings.session = !!on; this.builds.clear(); this.saveSettings(); }
 }
 
-module.exports = { Instances, LoginGate, GATE_WINDOW, GATE_TRIES, GATE_INST_CAP, HttpError, CAPS, DEFAULT_CAPS, VARIANTS, ROOT, SOURCE_TAGS, hashPassword, checkPassword };
+module.exports = { SESSION_MS, MIN_PASSWORD, hashPasswordAsync, Instances, LoginGate, GATE_WINDOW, GATE_TRIES, GATE_INST_CAP, HttpError, CAPS, DEFAULT_CAPS, VARIANTS, ROOT, SOURCE_TAGS, hashPassword, checkPassword };

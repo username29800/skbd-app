@@ -179,6 +179,7 @@
         sub('m-inst', _t('인스턴스'), '🍱', () => F().instanceMenu()),
         bool('autoFlip', _t('커밋 후 자동 플립 (출력단)'), '⟳', () => !!(S.info && S.info.autoFlip), v => F().setAutoFlip(v), { when: isRoot }),
         sub('m-admin', _t('루트 관리'), '👑', () => F().adminMenu(), { when: isRoot }),
+        sub('m-sec', _t('보안'), '🛡', () => F().securityMenu(), { when: isRoot }),
         sub('m-session', 'skbd-session', '🏛', () => F().sessionMenu(), { when: () => isRoot() || session() }),
         act('logout', _t('로그아웃'), '⎋', () => F().logout()),
       ]),
