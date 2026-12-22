@@ -303,6 +303,19 @@ test('smooth viewport AA: jobs in its own queue, in short slices, held while new
   } finally { global.document = base; R.onReady = onReady; }
 });
 
+test('exports carry the smooth viewport AA at the export scale, worked out in slices', async () => {
+  const R = SB.Render;
+  const W = 12, Hh = 8, d = new Uint8ClampedArray(W * Hh * 4);
+  for (let k = 0; k < W * Hh; k++) if (k % W > 5) { d[k * 4 + 2] = 180; d[k * 4 + 3] = 255; }
+  const out = await R.aaRaster({ w: W, h: Hh, data: d }, 3, 1);
+  assert.strictEqual(out.w, 36); assert.strictEqual(out.h, 24);
+  assert.deepStrictEqual(Array.from(out.data), Array.from(global.SBRaster.aaUpscale({ w: W, h: Hh, data: d }, 3, 36, 24, 1)), 'the same picture as the view');
+  assert.strictEqual(R.exportScale(1000, 800, 2), 2, 'default 2');
+  assert.strictEqual(R.exportScale(1000, 800, 8), 8);
+  assert.ok(R.exportScale(20000, 20000, 8) === 1, 'kept within the export size: a huge canvas goes out at 1');
+  assert.strictEqual(SB.App.DEFAULTS.exportScale, 2);
+});
+
 test('the temporary stroke layer is cleared over the whole screen, whatever transform the preview left (no afterimage)', async () => {
   const Tools = SB.Tools, base = global.document;
   // a 2D context that keeps its transform, as a browser's does, and records what each clearRect really covers

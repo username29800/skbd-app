@@ -179,6 +179,24 @@
     for (const st of states) Render.drawState(ctx, st, Object.assign({}, o, { layer: 'top' }));
     return true;
   };
+  /* exports: the smooth viewport AA at an export scale. raster { w, h, data } (canvas resolution) -> a Promise of
+     { w: w * scale, h: h * scale, data }, worked out in slices so the page stays responsive during a long export */
+  const EXPORT_MAX = 64e6; // output pixels
+  Render.exportScale = function (w, h, want) {
+    let s = Math.max(1, Math.min(8, Math.round(+want || 2)));
+    while (s > 1 && w * s * h * s > EXPORT_MAX) s--;
+    return s;
+  };
+  Render.aaRaster = async function (raster, scale, dist) {
+    const ow = raster.w * scale, oh = raster.h * scale;
+    const it = root.SBRaster.aaSteps(raster, scale, ow, oh, dist == null ? 1 : dist);
+    let t0 = now();
+    for (;;) {
+      const r = it.next();
+      if (r.done) return { w: ow, h: oh, data: r.value };
+      if (now() - t0 > 30) { await new Promise(res => setTimeout(res, 0)); t0 = now(); }
+    }
+  };
   /** the canvas as one picture (exports; canvas to snippet): an offscreen canvas element */
   Render.compose = function (st, vst, bg) {
     const c = document.createElement('canvas'); c.width = st.w; c.height = st.h;
