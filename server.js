@@ -4,6 +4,12 @@
  * sboard output end: a node.js web service with no dependencies beyond the runtime.
  *
  *   node server.js            PORT (8080), SB_HOST (0.0.0.0), SB_DATA (./data)
+ *   HTTPS: SB_TLS_CERT / SB_TLS_KEY (PEM files), else data/tls/ (made with openssl, self-signed, on the first start);
+ *          SB_HTTP=1 serves plain HTTP (only behind a proxy that does TLS)
+ *   root's first password: ./passwordinit (the salt on the first line, the scrypt hash on the second) in the directory
+ *          the server runs in, else typed on the console (hidden). `node server.js --hash-password` makes a passwordinit.
+ *   SB_TRUSTED_PROXIES: allowed proxies (comma-separated addresses); the root instance can add more in its settings
+ *   SB_SESSION_HOURS: how long a session id lives (12)
  *
  * Pages: /  (root instance pad)   /<instance>  (an instance's pad)   /display  (the output screen)
  *        /inst  (new instance -> redirect)   /<instance>/term  (terminate)
@@ -11,6 +17,7 @@
  * its session cookie (sb_<instance>), given by POST /api/login.
  */
 const http = require('http');
+const https = require('https');
 const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
@@ -21,10 +28,11 @@ const C = require('./shared/codec.js');
 const { Store, readJSON, writeJSON, SAFE_ID } = require('./server/store.js');
 const { Instances, HttpError, CAPS, ROOT, VARIANTS } = require('./server/instances.js');
 const { SyncQueue, Finalizer } = require('./server/sync.js');
+const { Security, IP_RE } = require('./server/security.js');
 
 const MAX_BODY = 96 * 1024 * 1024;
 const SEGMENT_OPS = new Set(['POS', 'RSZ', 'CAP', 'ORD']);
-const err = (s, m, c) => { throw new HttpError(s, m, c); };
+const err = (s, m, c, x) => { throw new HttpError(s, m, c, x); };
 
 /* ---------------- event feed (long polling) ---------------- */
 function makeFeed(keep, wait) {
@@ -55,7 +63,13 @@ function createApp(o) {
   o = o || {};
   const dataDir = path.resolve(o.dataDir || process.env.SB_DATA || path.join(__dirname, 'data'));
   const store = new Store(dataDir, { deriveSync: o.deriveSync });
-  const inst = new Instances(store);
+  const inst = new Instances(store, { sessionMs: o.sessionMs });
+  if (!inst.rootReady() && o.rootPassword) { const h = require('./server/instances.js').hashPassword(o.rootPassword); inst.setPasswordHash(ROOT, h.salt, h.hash); }
+  // who is connecting (allowed proxies: the environment's and the root's own list) and the IP drop list
+  const envProxies = (o.trustedProxies || []).map(String).filter(Boolean);
+  const security = new Security(store.p('security'), { proxies: () => envProxies.concat(inst.settings.trustedProxies || []), now: o.now });
+  const secure = !!o.tls;
+  const cookieFor = (id, token) => `sb_${id}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${Math.floor(inst.sessionMs / 1000)}${secure ? '; Secure' : ''}`;
   const feed = makeFeed(512, o.pollWait || 25000);
   const queues = new Map();
   const lastGC = new Map();
@@ -123,6 +137,7 @@ function createApp(o) {
     if (!inst.authed(id, cookies(req)['sb_' + id])) err(401, 'sign in to this instance first', 'auth');
     return id;
   }
+  const deniedPage = text => `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>sboard</title><body style="font:16px system-ui;padding:2em;max-width:36em">${text.replace(/[<>&]/g, '')}`;
   function page(res) {
     let html;
     try { html = fs.readFileSync(htmlFile); } catch (e) { return send(res, 500, 'public/index.html is missing: run `npm run build`'); }
@@ -197,16 +212,13 @@ function createApp(o) {
   }
   /** bodies read before anyone is signed in (login, setup, terminate by password) stay small */
   const SMALL_BODY = 16 * 1024;
-  /** the first run's root password: from this machine itself (a loopback address, not relayed by a proxy or tunnel),
-      or with the one-time code the server prints on its console. So whoever reaches the server first cannot claim root. */
-  const isLocal = req => {
-    const a = String((req.socket && req.socket.remoteAddress) || '');
-    const relayed = req.headers['x-forwarded-for'] || req.headers.forwarded || req.headers['x-real-ip'] || req.headers['cf-connecting-ip'];
-    return !relayed && (a === '127.0.0.1' || a === '::1' || a === '::ffff:127.0.0.1');
+  /** the client's address (set by handle(): security.client), for the login limit and the drop list */
+  const clientOf = req => (req._client && req._client.ip) || 'unknown';
+  /** a password check that counts against the client when wrong (30 wrong in an hour: dropped for 6 hours) */
+  const checked = async (id, pw, req, trusted) => {
+    try { return await inst.login(id, pw, clientOf(req), trusted); } catch (e) { if (e.code === 'password') security.fail(req._client); throw e; }
   };
-  const setupCode = o.setupCode || require('crypto').randomBytes(5).toString('hex').toUpperCase();
-  /** the client's address, for gas2's login limit (X-Forwarded-For only behind a trusted proxy: createApp({ trustProxy })) */
-  const clientOf = req => String((o.trustProxy && String(req.headers['x-forwarded-for'] || '').split(',')[0].trim()) || (req.socket && req.socket.remoteAddress) || 'local');
+  const rootSession = req => inst.authed(ROOT, cookies(req)['sb_' + ROOT]);
 
   function canWriteStore(who, s) { return s === '_public' || s === who || (inst.settings.session && who === ROOT); }
 
@@ -219,32 +231,33 @@ function createApp(o) {
       const id = String(req.headers['x-sb-instance'] || q.inst || ROOT);
       const i = inst.get(id);
       if (!i) return send(res, 404, { error: 'no such instance', code: 'no-instance' });
+      const base = { server: 'sboard', instance: { id, name: i.name, password: inst.hasPassword(id), greeting: i.greeting || '' }, authed: false, rootReady: inst.rootReady(), session: inst.settings.session, time: Date.now() };
+      if (!inst.rootReady()) return send(res, 200, base); // gas2 says: set the root password on the server's console
+      // every instance needs a password: one without opens only for the root session, to set it
+      if (!inst.hasPassword(id)) {
+        if (!rootSession(req)) err(403, 'this instance has no password yet: sign in as the root to set it', 'no-password');
+        return send(res, 200, Object.assign(base, { needsPassword: true }));
+      }
       const authed = inst.authed(id, cookies(req)['sb_' + id]);
       inst.gate.touch(id, clientOf(req)); // gas2's login windows count from here
-      const base = { server: 'sboard', instance: { id, name: i.name, password: inst.hasPassword(id), greeting: i.greeting || '' }, authed, rootReady: inst.rootReady(), setupCode: !inst.rootReady() && !isLocal(req), session: inst.settings.session, time: Date.now() };
       if (!authed) return send(res, 200, base);
-      return send(res, 200, Object.assign(base, { instance: inst.public(id), autoFlip: inst.settings.autoFlip, rootCanvas: inst.settings.rootCanvas, canvases: Array.from(store.canvases.values()).filter(c => inst.can(id, 'sync/read', c.id)).map(canvasInfo), caps: CAPS, variants: VARIANTS }));
+      return send(res, 200, Object.assign(base, { authed, instance: inst.public(id), autoFlip: inst.settings.autoFlip, rootCanvas: inst.settings.rootCanvas, canvases: Array.from(store.canvases.values()).filter(c => inst.can(id, 'sync/read', c.id)).map(canvasInfo), caps: CAPS, variants: VARIANTS }));
     }
-    // the first run: the root instance's password, asked by gas2 (once; until then nothing else answers)
-    if (route('POST', ['setup'])) {
-      if (inst.rootReady()) err(409, 'the root password is already set', 'root-ready');
-      const b = await json(req, SMALL_BODY), pw = String(b.password || '');
-      if (!isLocal(req)) { // from elsewhere: the one-time code on the server's console (guesses count like logins)
-        inst.gate.check('#setup', clientOf(req));
-        if (String(b.code || '').trim().toUpperCase() !== setupCode) err(403, 'wrong setup code (it is printed on the server console)', 'setup-code');
-      }
-      if (pw.length < 4) err(400, 'the root password needs at least 4 characters', 'root-password');
-      if (inst.rootReady()) err(409, 'the root password is already set', 'root-ready');
-      inst.setPassword(ROOT, pw);
-      const token = await inst.login(ROOT, pw, clientOf(req), true);
-      feed.emit('settings', {});
-      return send(res, 200, { ok: true }, { 'Set-Cookie': `sb_${ROOT}=${token}; Path=/; HttpOnly; SameSite=Strict` });
-    }
-    if (!inst.rootReady()) err(403, 'set the root password first (gas2)', 'root-setup');
+    if (!inst.rootReady()) err(403, 'the root password is set on the server console first', 'root-setup');
     if (route('POST', ['login'])) {
       const b = await json(req, SMALL_BODY), id = String(b.inst || ROOT);
-      const token = await inst.login(id, b.password, clientOf(req));
-      return send(res, 200, { ok: true }, { 'Set-Cookie': `sb_${id}=${token}; Path=/; HttpOnly; SameSite=Strict` });
+      const token = await checked(id, b.password, req);
+      return send(res, 200, { ok: true }, { 'Set-Cookie': cookieFor(id, token) });
+    }
+    // gas2 on an instance without a password: the root session sets it, and the instance is signed in with it
+    if (route('POST', ['instances', '*', 'initpw'])) {
+      const b = await json(req, SMALL_BODY), id = P[1];
+      if (!rootSession(req)) err(403, 'only the root session sets a first password', 'root-session');
+      inst.need(id);
+      if (inst.hasPassword(id)) err(409, 'this instance has a password already', 'has-password');
+      await inst.setPassword(id, b.password);
+      feed.emit('instances', {});
+      return send(res, 200, { ok: true }, { 'Set-Cookie': cookieFor(id, inst.session(id)) });
     }
     if (route('POST', ['logout'])) { const b = await json(req), id = String(b.inst || ROOT); return send(res, 200, { ok: true }, { 'Set-Cookie': `sb_${id}=; Path=/; Max-Age=0` }); }
     if (route('GET', ['events'])) { const r = feed.poll(q, body => send(res, 200, body)); if (r) req.on('close', r); return; }
@@ -254,7 +267,7 @@ function createApp(o) {
       const b = await json(req, SMALL_BODY), id = P[1];
       inst.need(id);
       if (b.force) { const who = caller(req, q); inst.forceTerminate(who, id); }
-      else { if (inst.hasPassword(id)) await inst.login(id, b.password, clientOf(req)); inst.terminate(id); }
+      else { await checked(id, b.password, req); inst.terminate(id); }
       feed.emit('instances', {});
       return send(res, 200, { ok: true });
     }
@@ -278,16 +291,32 @@ function createApp(o) {
       let cookie = null;
       if (b.password !== undefined) {
         if (!(self || root)) err(403, 'only the instance or the root sets its password');
-        if (self && !root && inst.hasPassword(id)) await inst.login(id, b.oldPassword, clientOf(req)); // knowing the old one
-        inst.setPassword(id, b.password); // every sign-in of the instance ends
+        if (self && !root) await checked(id, b.oldPassword, req); // knowing the old one
+        await inst.setPassword(id, b.password); // every session of the instance ends (it can be changed, never removed)
         // the instance that changed its own password stays signed in, with the new one
-        if (self && b.password) cookie = `sb_${id}=${await inst.login(id, b.password, clientOf(req), true)}; Path=/; HttpOnly; SameSite=Strict`;
+        if (self) cookie = cookieFor(id, inst.session(id));
       }
       if (b.caps) { if (!root) err(403, 'capabilities are set from the root instance'); inst.setCaps(id, b.caps); }
       if (b.parent !== undefined) { if (!inst.settings.session) err(400, 'the hierarchy is part of session mode'); inst.setParent(who, id, b.parent); }
       if (b.role) { if (!inst.settings.session) err(400, 'roles are part of session mode'); inst.assignRole(who, id, b.role); }
       feed.emit('instances', {});
       return send(res, 200, inst.public(id), cookie ? { 'Set-Cookie': cookie } : undefined);
+    }
+    // the drop list and the allowed proxies: the root instance's
+    if (route('GET', ['security'])) {
+      if (who !== ROOT) err(403, 'the root instance keeps the drop list', 'root-only');
+      return send(res, 200, { drop: security.list(), proxies: { env: envProxies, settings: inst.settings.trustedProxies || [] }, you: clientOf(req) });
+    }
+    if (route('POST', ['security'])) {
+      if (who !== ROOT) err(403, 'the root instance keeps the drop list', 'root-only');
+      const b = await json(req), ip = b.ip == null ? null : String(b.ip).trim();
+      const needIp = () => { if (!ip || !IP_RE.test(ip)) err(400, 'not an IP address', 'ip'); return ip; };
+      if (b.action === 'unban') security.unban(needIp());
+      else if (b.action === 'ban') { if (needIp() === clientOf(req)) err(400, 'that is your own address', 'own-ip'); security.ban(ip); }
+      else if (b.action === 'addProxy') { needIp(); inst.settings.trustedProxies = Array.from(new Set((inst.settings.trustedProxies || []).concat([ip]))); inst.saveSettings(); }
+      else if (b.action === 'removeProxy') { inst.settings.trustedProxies = (inst.settings.trustedProxies || []).filter(x => x !== ip); inst.saveSettings(); }
+      else err(400, 'action: unban | ban | addProxy | removeProxy');
+      return send(res, 200, { drop: security.list(), proxies: { env: envProxies, settings: inst.settings.trustedProxies || [] }, you: clientOf(req) });
     }
     if (route('POST', ['session'])) { if (who !== ROOT) err(403, 'only the root switches session mode'); const b = await json(req); inst.setSession(b.on); feed.emit('settings', {}); return send(res, 200, { session: inst.settings.session }); }
     if (route('GET', ['roles'])) return send(res, 200, { tags: inst.presets(), caps: CAPS });
@@ -427,15 +456,23 @@ function createApp(o) {
 
   async function handle(req, res) {
     const url = new URL(req.url, 'http://x');
+    const isApi = url.pathname.startsWith('/api/');
     try {
-      if (url.pathname.startsWith('/api/')) return await api(req, res, url);
+      const cl = req._client = security.client(req);
+      // proxies: only the allowed ones (else the address could be anyone's)
+      if (cl.refused) err(403, 'connections through this proxy are not allowed (the root instance or SB_TRUSTED_PROXIES allows proxies)', 'untrusted-proxy');
+      // the drop list: read for every client without a valid session id (this machine's own loopback is exempt)
+      if (!cl.loopback && !inst.anySession(cookies(req))) {
+        const until = security.bannedUntil(cl.ip);
+        if (until) err(403, 'this address is dropped after too many failed logins', 'banned', { until, retryAfter: Math.ceil((until - Date.now()) / 1000) });
+      }
+      if (isApi) return await api(req, res, url);
       if (req.method !== 'GET' && req.method !== 'HEAD') err(405, 'method not allowed');
       const parts = url.pathname.split('/').filter(Boolean);
       if (!parts.length || (parts.length === 1 && parts[0] === 'display')) return page(res);
-      if (!inst.rootReady() && (parts[0] === 'inst' || parts[1] === 'term')) return page(res); // the first run: gas2 asks for the root password before anything
-      if (parts.length === 1 && parts[0] === 'inst') { // a new instance, then there
-        // session mode: the caller's own direct child (sys/destructive); normal mode: anyone may open a new instance
-        const i = inst.settings.session ? inst.createChild(caller(req, Object.fromEntries(url.searchParams)), {}) : inst.create({});
+      if (parts.length === 1 && parts[0] === 'inst') { // a new instance, then there (where gas2 asks the root for its password)
+        if (!rootSession(req)) return send(res, 403, deniedPage('새 인스턴스는 루트 인스턴스에 로그인한 브라우저에서만 만들 수 있습니다.'), { 'Content-Type': 'text/html; charset=utf-8' });
+        const i = inst.create({});
         feed.emit('instances', {});
         res.writeHead(302, { Location: '/' + i.id }); return res.end();
       }
@@ -444,13 +481,13 @@ function createApp(o) {
         if (parts.length === 1) return page(res); // unknown ids too: the greeter says so
         if (parts.length === 2 && parts[1] === 'term') {
           if (!inst.get(parts[0])) return send(res, 404, 'no such instance');
-          if (inst.hasPassword(parts[0])) return page(res); // the greeter asks for the password
-          inst.terminate(parts[0]); feed.emit('instances', {});
-          return send(res, 200, `<!doctype html><meta charset="utf-8"><title>sboard</title><body style="font:16px system-ui;padding:2em">인스턴스 ${parts[0]} 종료됨. <a href="/">루트로</a>`, { 'Content-Type': 'text/html; charset=utf-8' });
+          return page(res); // the greeter asks for the password (a GET never terminates anything)
         }
       }
       err(404, 'not found');
     } catch (e) {
+      if (e instanceof HttpError && !isApi && (e.code === 'banned' || e.code === 'untrusted-proxy'))
+        return send(res, e.status, deniedPage(e.code === 'banned' ? `로그인에 너무 많이 실패해 이 주소는 ${new Date(e.extra.until).toLocaleString('ko-KR')}까지 차단됐습니다.` : '허용되지 않은 프록시를 거친 연결입니다. 루트 인스턴스의 보안 설정이나 SB_TRUSTED_PROXIES에서 프록시를 허용하세요.'), { 'Content-Type': 'text/html; charset=utf-8' });
       if (e instanceof HttpError) return send(res, e.status, Object.assign({ error: e.message, code: e.code }, e.extra));
       if (e instanceof H.SBError) return send(res, 400, { error: e.message, code: e.code });
       console.error(e);
@@ -458,20 +495,108 @@ function createApp(o) {
     }
   }
 
-  const server = http.createServer((req, res) => { handle(req, res); });
+  const server = o.tls ? https.createServer({ key: o.tls.key, cert: o.tls.cert }, (req, res) => { handle(req, res); }) : http.createServer((req, res) => { handle(req, res); });
   server.on('close', () => { finalizer.flushAll(); feed.release(); });
-  return { server, store, inst, feed, queue, finalizer, setupCode, close: () => new Promise(r => { finalizer.flushAll(); store.deriver.close(); feed.release(); server.close(() => r()); server.closeAllConnections && server.closeAllConnections(); }) };
+  return { server, store, inst, feed, queue, finalizer, security, close: () => new Promise(r => { finalizer.flushAll(); store.deriver.close(); feed.release(); server.close(() => r()); server.closeAllConnections && server.closeAllConnections(); }) };
+}
+
+/* ---------------- start-up (the server's own console) ---------------- */
+/** a line typed on the console without showing it (a pipe is read as it is) */
+function askHidden(prompt) {
+  return new Promise((resolve, reject) => {
+    const input = process.stdin;
+    process.stderr.write(prompt);
+    if (!input.isTTY) { // not a terminal: the first line of the pipe
+      let buf = '';
+      const onData = d => { buf += d; const k = buf.indexOf('\n'); if (k >= 0) { done(); resolve(buf.slice(0, k).replace(/\r$/, '')); } };
+      const onEnd = () => { done(); buf ? resolve(buf.replace(/\r?\n$/, '')) : reject(new Error('no password on stdin')); };
+      const done = () => { input.off('data', onData); input.off('end', onEnd); input.pause(); process.stderr.write("\n"); };
+      input.setEncoding('utf8'); input.on('data', onData); input.on('end', onEnd); input.resume();
+      return;
+    }
+    let pw = '';
+    input.setRawMode(true); input.setEncoding('utf8'); input.resume();
+    const onData = s => {
+      for (const ch of s) {
+        if (ch === '\r' || ch === '\n') { finish(); return resolve(pw); }
+        if (ch === '\u0003') { finish(); return reject(new Error('cancelled')); } // Ctrl+C
+        if (ch === '\u007f' || ch === '\b') pw = pw.slice(0, -1); // nothing is echoed, not even stars
+        else if (ch >= ' ') pw += ch;
+      }
+    };
+    const finish = () => { input.off('data', onData); input.setRawMode(false); input.pause(); process.stderr.write("\n"); };
+    input.on('data', onData);
+  });
+}
+async function askNewPassword(what) {
+  const { MIN_PASSWORD } = require('./server/instances.js');
+  for (;;) {
+    const a = await askHidden(`${what} (${MIN_PASSWORD}+ characters, not shown): `);
+    if (a.length < MIN_PASSWORD) { console.log(`at least ${MIN_PASSWORD} characters`); if (!process.stdin.isTTY) throw new Error('password too short'); continue; }
+    if (!process.stdin.isTTY) return a;
+    const b = await askHidden('once more: ');
+    if (a === b) return a;
+    console.log('the two did not match');
+  }
+}
+/** the root instance's first password: ./passwordinit (salt, scrypt hash) where the server runs, else the console */
+async function rootFirstPassword(app) {
+  if (app.inst.rootReady()) return;
+  const f = path.join(process.cwd(), 'passwordinit');
+  if (fs.existsSync(f)) {
+    const [salt, hash] = fs.readFileSync(f, 'utf8').split(/\r?\n/).map(x => x.trim());
+    app.inst.setPasswordHash(ROOT, salt || '', hash || '');
+    console.log(`the root password was set from ${f} (you can delete the file now)`);
+    return;
+  }
+  console.log('the root instance has no password yet, and there is no passwordinit file here.');
+  const pw = await askNewPassword('root password');
+  await app.inst.setPassword(ROOT, pw);
+  console.log('the root password is set.');
+}
+/** the TLS key and certificate: SB_TLS_KEY / SB_TLS_CERT, else data/tls/ (a self-signed one made with openssl once) */
+function tlsFiles(dataDir) {
+  if (process.env.SB_TLS_KEY || process.env.SB_TLS_CERT) {
+    if (!process.env.SB_TLS_KEY || !process.env.SB_TLS_CERT) throw new Error('give both SB_TLS_KEY and SB_TLS_CERT');
+    return { key: fs.readFileSync(process.env.SB_TLS_KEY), cert: fs.readFileSync(process.env.SB_TLS_CERT) };
+  }
+  const dir = path.join(dataDir, 'tls'), key = path.join(dir, 'key.pem'), cert = path.join(dir, 'cert.pem');
+  if (!fs.existsSync(key) || !fs.existsSync(cert)) {
+    fs.mkdirSync(dir, { recursive: true });
+    const ips = Object.values(require('os').networkInterfaces()).flat().filter(n => n && !n.internal && n.family === 'IPv4').map(n => 'IP:' + n.address);
+    const san = ['DNS:localhost', 'IP:127.0.0.1'].concat(ips).join(',');
+    try {
+      require('child_process').execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-sha256', '-days', '825', '-subj', '/CN=sboard', '-addext', 'subjectAltName=' + san, '-keyout', key, '-out', cert], { stdio: 'ignore' });
+      fs.chmodSync(key, 0o600);
+      console.log(`made a self-signed certificate in ${dir} (browsers will warn once; put a real one in SB_TLS_CERT / SB_TLS_KEY)`);
+    } catch (e) {
+      throw new Error('HTTPS needs a certificate: set SB_TLS_CERT and SB_TLS_KEY, install openssl, or run behind a TLS proxy with SB_HTTP=1');
+    }
+  }
+  return { key: fs.readFileSync(key), cert: fs.readFileSync(cert) };
 }
 
 if (require.main === module) {
-  const app = createApp({ trustProxy: process.env.SB_TRUST_PROXY === '1' });
-  const port = +process.env.PORT || 8080, host = process.env.SB_HOST || '0.0.0.0';
-  app.server.listen(port, host, () => {
-    console.log(`sboard output end: http://${host === '0.0.0.0' ? 'localhost' : host}:${port}/  (display: /display, data: ${app.store.dir})`);
-    if (!app.inst.rootReady()) console.log(`the root password is not set: open the page above and set it on the gas2 screen (nothing else answers until then).\n  from this machine (localhost) no code is needed; from anywhere else enter the one-time setup code: ${app.setupCode}`);
-  });
-  const stop = () => { app.finalizer.flushAll(); process.exit(0); };
-  process.on('SIGINT', stop); process.on('SIGTERM', stop);
+  (async () => {
+    if (process.argv.includes('--hash-password')) { // makes a passwordinit file's two lines
+      const { hashPasswordAsync } = require('./server/instances.js');
+      const h = await hashPasswordAsync(await askNewPassword('password'));
+      process.stdout.write(`${h.salt}\n${h.hash}\n`);
+      return;
+    }
+    const dataDir = path.resolve(process.env.SB_DATA || path.join(__dirname, 'data'));
+    const plain = process.env.SB_HTTP === '1';
+    const tls = plain ? null : tlsFiles(dataDir);
+    const app = createApp({ dataDir, tls, trustedProxies: String(process.env.SB_TRUSTED_PROXIES || '').split(',').map(x => x.trim()).filter(Boolean), sessionMs: +process.env.SB_SESSION_HOURS > 0 ? +process.env.SB_SESSION_HOURS * 3600e3 : undefined });
+    await rootFirstPassword(app);
+    const port = +process.env.PORT || 8080, host = process.env.SB_HOST || '0.0.0.0';
+    app.server.listen(port, host, () => {
+      console.log(`sboard output end: ${plain ? 'http' : 'https'}://${host === '0.0.0.0' ? 'localhost' : host}:${port}/  (display: /display, data: ${app.store.dir})`);
+      if (plain) console.log('SB_HTTP=1: plain HTTP. Use it only behind a proxy that does TLS (and allow that proxy: SB_TRUSTED_PROXIES).');
+    });
+    const stop = () => { app.finalizer.flushAll(); process.exit(0); };
+    process.on('SIGINT', stop); process.on('SIGTERM', stop);
+  })().catch(e => { console.error(e.message); process.exit(1); });
 }
 
 module.exports = { createApp };

@@ -794,15 +794,15 @@
   };
   F.passwordDialog = async function () {
     const i = S.info.instance;
-    const old = h('input', { type: 'password', placeholder: _t('현재 비밀번호 (있을 때)'), autocomplete: 'current-password' }), nw = h('input', { type: 'password', placeholder: _t('새 비밀번호 (비우면 해제)'), autocomplete: 'new-password' });
+    const old = h('input', { type: 'password', placeholder: _t('현재 비밀번호'), autocomplete: 'current-password' }), nw = h('input', { type: 'password', placeholder: _t('새 비밀번호 (4자 이상)'), autocomplete: 'new-password' });
     const ok = await D.openDialog(_t('비밀번호'), h('div', { style: 'display:flex;flex-direction:column;gap:8px' }, i.password ? old : null, nw, h('div', { style: 'font-size:12px;color:var(--muted)' }, _t('솔트를 넣은 해시로 서버의 data/cred/에 저장됩니다'))), [['취소', false], ['저장', true, true]]);
     if (!ok) return;
     S.pwChanging = true; // the 'instances' event of this change must not ask this pad to sign in again
     try {
       await Net.post(`/instances/${i.id}`, { password: nw.value, oldPassword: old.value }); // the reply signs this pad in with the new password
-      S.info.instance.password = !!nw.value;
+      S.info.instance.password = true;
     } finally { S.pwChanging = false; }
-    toast(nw.value ? _t('비밀번호를 설정했습니다') : _t('비밀번호를 해제했습니다'));
+    toast(_t('비밀번호를 바꿨습니다'));
     if (SB.Greeter && SB.Greeter.recheck) SB.Greeter.recheck();
   };
   F.terminateSelf = async function () {
@@ -833,7 +833,43 @@
       { id: 'adRename', label: _t('인스턴스 이름 바꾸기'), icon: '✎', kind: 'action', run: async () => { const x = await chooseInstance(_t('이름을 바꿀 인스턴스')); if (!x) return; const v = await D.askText(_t('새 이름'), x.name); if (v) await Net.post(`/instances/${x.id}`, { name: v.trim() }); } },
       { id: 'adVariant', label: _t('인스턴스 입력단 유형'), icon: '▤', kind: 'action', run: async () => { const x = await chooseInstance(_t('유형을 바꿀 인스턴스')); if (!x) return; const v = await D.choose(_t('입력단 유형'), ['integrated', 'synced', 'local-cached', 'dedicated'].map(k => ({ label: k, value: k }))); if (v) await Net.post(`/instances/${x.id}`, { variant: v }); } },
       { id: 'adTerm', label: _t('강제 종료 (비밀번호 없이)'), icon: '⏻', kind: 'action', run: async () => { const x = await chooseInstance(_t('종료할 인스턴스')); if (!x) return; if (await D.confirm(_t('강제 종료'), _t('{0} 인스턴스를 종료할까요?', x.id))) { await Net.post(`/instances/${x.id}/term`, { force: true }); toast(_t('종료했습니다')); } } },
-      { id: 'adNew', label: _t('새 인스턴스 만들기'), icon: '＋', kind: 'action', run: async () => { const r = await Net.post('/instances', {}); toast(location.origin + '/' + r.id, 6000); } },
+      { id: 'adNew', label: _t('새 인스턴스 만들기'), icon: '＋', kind: 'action', run: async () => {
+        const r = await Net.post('/instances', {});
+        const pw = await D.askText(_t('{0}의 비밀번호 (모든 인스턴스에 필요합니다. 비우면 그 주소의 gas2 화면에서 정합니다)', r.id), '', { type: 'password', keyboard: false });
+        if (pw) await Net.post(`/instances/${r.id}`, { password: pw });
+        toast(location.origin + '/' + r.id, 6000);
+      } },
+    ];
+  };
+  /* ---------------- the root's security settings: the IP drop list and the allowed proxies ---------------- */
+  const SEC = { data: null, busy: false };
+  F.securityStale = function () { SEC.data = null; };
+  async function secPost(body, done) { SEC.data = await Net.post('/security', body); toast(done); SB.UI.refresh(); }
+  F.securityMenu = function () {
+    if (!SEC.data) {
+      if (!SEC.busy) { SEC.busy = true; Net.get('/security').then(d => { SEC.data = d; }, e => toast(e.message)).finally(() => { SEC.busy = false; SB.UI.refresh(); }); }
+      return [tile('sec:wait', _t('불러오는 중…'), '⏳', 'action', () => {}, { wide: true })];
+    }
+    const d = SEC.data, when = t => new Date(t).toLocaleString([], { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+    return [
+      ssSub('secDrop', _t('차단 목록'), '⛔', () => d.drop.length
+        ? d.drop.map(x => tile('drop:' + x.ip, x.ip, '⛔', 'change', () => secPost({ action: 'unban', ip: x.ip }, _t('{0} 차단을 풀었습니다', x.ip)), { desc: _t('{0}까지 차단됨. 누르면 차단을 풀고 실패 횟수를 0으로 되돌립니다', when(x.until)), value: () => _t('~{0}', when(x.until)) }))
+        : ssNone('secDrop', _t('차단된 주소가 없습니다')), { value: () => String(d.drop.length) }),
+      tile('secBan', _t('주소 차단하기'), '＋', 'action', async () => {
+        const ip = await D.askText(_t('6시간 동안 차단할 IP 주소'), ''); if (!ip) return;
+        await secPost({ action: 'ban', ip }, _t('{0}을(를) 차단했습니다', ip));
+      }),
+      ssSub('secProxy', _t('허용 프록시'), '🛡', () => {
+        const env = d.proxies.env.map(ip => tile('penv:' + ip, ip, '🔒', 'action', () => toast(_t('서버 환경 변수(SB_TRUSTED_PROXIES)에서 허용한 프록시입니다')), { value: () => 'env' }));
+        const set = d.proxies.settings.map(ip => tile('pset:' + ip, ip, '🛡', 'change', () => secPost({ action: 'removeProxy', ip }, _t('{0} 프록시 허용을 뺐습니다', ip)), { desc: _t('누르면 이 프록시를 허용 목록에서 뺍니다') }));
+        const add = tile('padd', _t('프록시 허용하기'), '＋', 'action', async () => {
+          const ip = await D.askText(_t('허용할 프록시의 IP 주소 (이 서버에 직접 연결하는 주소)'), ''); if (!ip) return;
+          await secPost({ action: 'addProxy', ip }, _t('{0} 프록시를 허용했습니다', ip));
+        });
+        return env.concat(set, [add]);
+      }, { value: () => String(d.proxies.env.length + d.proxies.settings.length) }),
+      tile('secYou', _t('지금 접속한 주소'), 'ⓘ', 'action', () => toast(d.you), { value: () => d.you }),
+      tile('secReload', _t('다시 불러오기'), '⟳', 'action', () => { SEC.data = null; SB.UI.refresh(); }),
     ];
   };
   /* ---------------- skbd-session: permission management as a button menu ----------------

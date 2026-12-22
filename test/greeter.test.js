@@ -10,10 +10,10 @@ const later = () => { clock += 60e3; };
 
 async function start() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sbg-'));
-  app = createApp({ dataDir: path.join(dir, 'data'), htmlFile: __filename, finalDelay: 30, pollWait: 100 });
+  app = createApp({ dataDir: path.join(dir, 'data'), htmlFile: __filename, finalDelay: 30, pollWait: 100, rootPassword: 'rootpw' });
   await new Promise(r => app.server.listen(0, '127.0.0.1', r));
   app.inst.gate.now = () => clock;
-  pwInst = app.inst.create({}).id; app.inst.setPassword(pwInst, 'pw1234');
+  pwInst = app.inst.create({}).id; await app.inst.setPassword(pwInst, 'pw1234');
   openInst = app.inst.create({}).id;
   SB = require('./_dom.js').setup(`http://127.0.0.1:${app.server.address().port}`);
   doc = makeDocument(['greeter', 'pad', 'toast', 'display', 'dialog']);
@@ -34,28 +34,34 @@ async function signIn(pw) {
   for (let i = 0; i < 100; i++) { await settle(); const e = find(x => x.className === 'err'); if (greeter().classList.contains('hidden') || (e && e.textContent)) return; }
 }
 
-test('first run: gas2 asks for the root password, and nothing else opens until it is set', async () => {
+test('an instance without a password: turned away, or gas2 asks the root session to set it', async () => {
   await start();
   SB.Net.inst = openInst;
-  const hello = await SB.Net.get('/hello');
-  assert.strictEqual(hello.rootReady, false);
-  await assert.rejects(SB.Net.get(`/instances/${openInst}`), e => e.status === 403 && e.code === 'root-setup');
-  assert.strictEqual(hello.setupCode, false, 'from this machine: no setup code');
-  SB.Greeter.show(Object.assign({}, hello, { setupCode: true })); // from another machine: a field for the console's code
-  assert.ok(find(e => e.tagName === 'INPUT' && e.type === 'text' && /설정 코드/.test(e.placeholder)), 'the setup code field');
+  const denied = await SB.Net.get('/hello').then(() => null, e => e);
+  assert.ok(denied && denied.status === 403 && denied.code === 'no-password', 'no root session: 403');
+  SB.Greeter.show(null, { denied });
+  assert.ok(greeter().textContent.includes('아직 비밀번호가 없습니다'), 'gas2 says why');
+  assert.ok(!form(), 'no way in');
+  // the root signs in in this browser; the same address now asks for the instance's password
+  SB.Net.inst = 'root'; await SB.Net.post('/login', { inst: 'root', password: 'rootpw' });
+  SB.Net.inst = openInst;
+  const hello = await SB.Net.get('/hello'); assert.strictEqual(hello.needsPassword, true);
   let done = false; SB.Greeter.show(hello).then(() => { done = true; });
-  assert.ok(!find(e => e.tagName === 'INPUT' && e.type === 'text'), 'no code field here');
-  assert.ok(greeter().textContent.includes('루트 비밀번호를 먼저 설정하세요'));
-  assert.ok(!button('시작하기'), 'no way in yet');
-  const [a, b] = pwBoxes(); a.value = 'rootpw'; b.value = 'other';
+  assert.ok(greeter().textContent.includes('비밀번호를 정하세요'));
+  const [a, b] = pwBoxes(); a.value = 'open1234'; b.value = 'other';
   form().dispatch('submit', {}); await settle();
   assert.ok(greeter().textContent.includes('두 비밀번호가 다릅니다'));
-  b.value = 'rootpw'; form().dispatch('submit', {});
-  for (let i = 0; i < 100 && !button('시작하기'); i++) await settle();
-  assert.ok(greeter().textContent.includes('루트 비밀번호를 설정했습니다'), 'then the instance greeter, with a word');
-  button('시작하기').click(); await settle();
-  assert.ok(done, 'and in');
-  assert.strictEqual((await SB.Net.get('/hello')).rootReady, true);
+  b.value = 'open1234'; form().dispatch('submit', {});
+  for (let i = 0; i < 100 && !done; i++) await settle();
+  assert.ok(done, 'set, and in');
+  assert.strictEqual((await SB.Net.get('/hello')).authed, true);
+  assert.ok(app.inst.hasPassword(openInst));
+});
+
+test('no root password yet: gas2 sends to the server console', async () => {
+  SB.Greeter.show({ instance: { id: 'root', name: 'root', password: false }, rootReady: false });
+  assert.ok(greeter().textContent.includes('서버 콘솔에서 루트 비밀번호를'));
+  assert.ok(!form());
 });
 
 test('a password instance shows the password form, even while this browser is still signed in', async () => {
@@ -77,20 +83,10 @@ test('a password instance shows the password form, even while this browser is st
   assert.ok(form() && pwBox(), 'still asked for the password (the bug: only 시작하기 until the browser restarted)');
 });
 
-test('an instance without a password shows the start button, which goes straight in', async () => {
-  SB.Net.inst = openInst;
-  const hello = await SB.Net.get('/hello');
-  assert.strictEqual(hello.instance.password, false);
-  let done = false; SB.Greeter.show(hello).then(() => { done = true; });
-  assert.ok(!form(), 'no password form');
-  button('시작하기').click(); await settle();
-  assert.ok(done);
-});
-
 test('a pad that lost its sign-in is asked for the password again (not sent to an end screen)', async () => {
   later();
   SB.Net.inst = pwInst;
-  app.inst.setPassword(pwInst, 'new-pw'); // e.g. changed from the root: every sign-in of the instance ends
+  await app.inst.setPassword(pwInst, 'new-pw'); // e.g. changed from the root: every sign-in of the instance ends
   const hello = await SB.Net.get('/hello'); assert.strictEqual(hello.authed, false);
   let r = null; SB.Greeter.signInAgain(hello).then(x => { r = x; });
   assert.ok(form() && pwBox(), 'the password form');

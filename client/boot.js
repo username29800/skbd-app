@@ -11,7 +11,7 @@
   /* ---------------- gas2-mdl ---------------- */
   const TIPS = [
     _t('플립 버튼을 길게 누르면 커밋하고 입력단을 종료합니다.'), _t('커밋하기 전에 다른 입력단이 먼저 커밋했다면, 플립으로 받아온 뒤 다시 커밋하세요.'),
-    _t('quiver 양쪽 끝 버튼으로 영역별 마지막 기능을 바로 불러올 수 있습니다.'), _t('/inst 로 접속하면 새 인스턴스가 만들어집니다.'),
+    _t('quiver 양쪽 끝 버튼으로 영역별 마지막 기능을 바로 불러올 수 있습니다.'), _t('루트 인스턴스에 로그인한 브라우저에서 /inst로 접속하면 새 인스턴스가 만들어집니다.'),
     _t('세그먼트를 선택한 채 그리면, 커밋할 때 선택한 세그먼트에 자동으로 합쳐집니다.'), _t('가상 세그먼트는 커밋되지 않는 주석 레이어입니다.'),
     _t('auto viewport는 1/2의 거듭제곱 단위로 캔버스의 일부를 확대합니다.'), _t('line src와 line dst 점을 여러 개 찍으면 개수의 곱만큼 직선이 그려집니다.'),
     _t('히스토리 탐색기에서 원하는 지점으로 되돌릴 수 있습니다.'), _t('메뉴 항목을 한 번 누르면 크게 보이고, 한 번 더 누르면 실행됩니다.'),
@@ -37,6 +37,10 @@
     return new Promise(resolve => {
       const { g, tip } = greeterShell();
       const i = hello && hello.instance;
+      if (!i && o.denied) { // the server turned this browser away before any instance (see deniedText)
+        g.append(h('div', { class: 'who' }, deniedText(o.denied)), h('div', { class: 'row' }, h('button', { onclick: () => location.reload() }, _t('다시 시도'))));
+        return;
+      }
       if (!i) {
         g.append(h('div', { class: 'who' }, _t('없는 인스턴스입니다'), h('small', null, parts[0] || '')), h('div', { class: 'row' }, h('a', { href: '/' }, h('button', null, _t('루트로'))), ' ', h('a', { href: '/inst' }, h('button', null, _t('새 인스턴스')))));
         return;
@@ -44,8 +48,10 @@
       const err = h('div', { class: 'err' });
       g.append(h('div', { class: 'who' }, i.name, h('small', null, i.id === 'root' ? _t('루트 인스턴스') : i.id)));
       if (i.greeting) g.append(h('div', { class: 'greeting' }, i.greeting)); // the instance's own greeting (customizable)
-      // the first run: no root password yet. gas2 asks for it here, and nothing else opens until it is set
-      if (hello.rootReady === false) { rootSetup(g, err, i, hello, o, resolve); return; }
+      // no root password yet: it is set on the server's console (passwordinit or typed in), nothing opens before
+      if (hello.rootReady === false) { g.append(h('div', { class: 'err' }, _t('서버 콘솔에서 루트 비밀번호를 먼저 설정하세요 (passwordinit 파일 또는 서버를 켤 때 입력)'))); return; }
+      // every instance needs a password: one without opens only for the root session, which sets it here
+      if (hello.needsPassword) { initPassword(g, err, i, resolve); return; }
       g.append(tip);
       if (o.msg) g.append(h('div', { class: 'date' }, o.msg));
       let submit = null, waitT = null;
@@ -65,56 +71,49 @@
         if (submit && submit.disabled) return;
         try {
           if (o.term) { await Net.post(`/instances/${i.id}/term`, { password: pw }); g.replaceChildren(h('div', { class: 'who' }, _t('인스턴스 {0} 종료됨', i.id)), h('a', { href: '/' }, h('button', null, _t('루트로')))); return; }
-          if (i.password) await Net.post('/login', { inst: i.id, password: pw });
+          await Net.post('/login', { inst: i.id, password: pw });
           await SB.Features.restoreClientFile().catch(() => false); // file-oriented storage: read the remembered file (needs this click)
           g.classList.add('hidden'); clearInterval(clockT); resolve();
         } catch (e) {
           if (e.status === 429 && e.code === 'rate') { wait(e.retryAfter || 10); return; }
+          if (e.code === 'banned') { err.textContent = deniedText(e); if (submit) submit.disabled = true; return; }
           err.textContent = e.status === 403 ? _t('비밀번호가 맞지 않습니다') : e.message;
         }
       };
-      // a password instance always asks, even when this browser is still signed in from earlier (a session cookie lives
-      // until the browser closes; without this the greeter showed only 시작하기 until then)
-      if (i.password) {
-        const pw = h('input', { type: 'password', placeholder: _t('비밀번호'), autocomplete: 'current-password' });
-        submit = h('button', { class: 'primary' }, o.term ? _t('종료') : _t('들어가기'));
-        g.append(h('form', { onsubmit: e => { e.preventDefault(); go(pw.value); } }, pw, submit), err);
-        setTimeout(() => pw.focus(), 50);
-      } else {
-        g.append(h('button', { class: 'primary', style: 'font-size:18px;padding:10px 26px', onclick: () => go('') }, o.term ? _t('종료') : _t('시작하기')), err);
-      }
+      // every instance has a password, and gas2 always asks for it, even when this browser is still signed in
+      const pw = h('input', { type: 'password', placeholder: _t('비밀번호'), autocomplete: 'current-password' });
+      submit = h('button', { class: 'primary' }, o.term ? _t('종료') : _t('들어가기'));
+      g.append(h('form', { onsubmit: e => { e.preventDefault(); go(pw.value); } }, pw, submit), err);
+      setTimeout(() => pw.focus(), 50);
     });
   };
-  /** gas2 on a server whose root instance has no password yet: it asks for one (twice); then the greeter goes on as usual
-      (the root instance is signed in by it; another instance shows its own greeter again) */
-  function rootSetup(g, err, i, hello, o, resolve) {
-    const a = h('input', { type: 'password', placeholder: _t('새 루트 비밀번호 (4자 이상)'), autocomplete: 'new-password' });
+  /** why the server turned this browser away (dropped address, proxy not allowed, an instance without a password) */
+  function deniedText(e) {
+    if (e.code === 'banned') return _t('로그인에 너무 많이 실패해 이 주소는 {0}까지 차단됐습니다', new Date(e.until || Date.now() + (e.retryAfter || 0) * 1000).toLocaleString());
+    if (e.code === 'untrusted-proxy') return _t('허용되지 않은 프록시를 거친 연결입니다. 루트 인스턴스의 보안 설정이나 서버의 SB_TRUSTED_PROXIES에서 프록시를 허용해야 합니다');
+    if (e.code === 'no-password') return _t('이 인스턴스에는 아직 비밀번호가 없습니다. 루트 인스턴스에 로그인한 브라우저에서 열면 비밀번호를 정할 수 있습니다');
+    return e.message || _t('접속할 수 없습니다');
+  }
+  /** gas2 on an instance without a password, opened by the root session: its password is set here (twice), and the
+      instance is signed in with it */
+  function initPassword(g, err, i, resolve) {
+    const a = h('input', { type: 'password', placeholder: _t('새 비밀번호 (4자 이상)'), autocomplete: 'new-password' });
     const b = h('input', { type: 'password', placeholder: _t('한 번 더'), autocomplete: 'new-password' });
-    const btn = h('button', { class: 'primary' }, _t('루트 비밀번호 설정'));
-    // from another machine the server asks for the one-time code it printed on its own console (so a stranger who
-    // reaches the server first cannot claim the root); from the server's machine itself no code is needed
-    const code = hello.setupCode ? h('input', { type: 'text', placeholder: _t('설정 코드 (서버 콘솔에 표시됨)'), autocomplete: 'off' }) : null;
+    const btn = h('button', { class: 'primary' }, _t('비밀번호 설정'));
     g.append(h('div', { class: 'setup' },
-      h('b', null, _t('루트 비밀번호를 먼저 설정하세요')),
-      h('div', null, _t('이 sboard 서버에는 아직 루트 비밀번호가 없습니다. 설정하기 전에는 어떤 인스턴스의 기능도 쓸 수 없습니다.')),
-      code ? h('div', null, _t('다른 기기에서 설정할 때는 서버를 켠 콘솔에 표시된 설정 코드가 필요합니다.')) : null,
+      h('b', null, _t('이 인스턴스의 비밀번호를 정하세요')),
+      h('div', null, _t('모든 인스턴스에는 비밀번호가 필요합니다. 루트 인스턴스에 로그인되어 있어서 여기에서 정할 수 있습니다.')),
       h('form', { onsubmit: async e => {
         e.preventDefault(); err.textContent = '';
         if (a.value.length < 4) { err.textContent = _t('4자 이상으로 정하세요'); return; }
         if (a.value !== b.value) { err.textContent = _t('두 비밀번호가 다릅니다'); return; }
         btn.disabled = true;
         try {
-          await Net.post('/setup', code ? { password: a.value, code: code.value } : { password: a.value });
-          const h2 = await Net.get('/hello');
-          if (i.id === 'root') { g.classList.add('hidden'); clearInterval(clockT); resolve(); return; } // signed in as root by the setup
-          G.show(h2, Object.assign({}, o, { msg: _t('루트 비밀번호를 설정했습니다') })).then(resolve);
-        } catch (x) {
-          btn.disabled = false;
-          err.textContent = x.code === 'setup-code' ? _t('설정 코드가 맞지 않습니다 (서버 콘솔을 확인하세요)')
-            : x.status === 429 ? _t('시도가 너무 많습니다. {0}초 뒤에 다시 시도하세요', x.retryAfter || 10) : x.message;
-        }
-      } }, code, a, b, btn)), err);
-    setTimeout(() => (code || a).focus(), 50);
+          await Net.post(`/instances/${i.id}/initpw`, { password: a.value }); // signs this instance in too
+          g.classList.add('hidden'); clearInterval(clockT); resolve();
+        } catch (x) { btn.disabled = false; err.textContent = x.message; }
+      } }, a, b, btn)), err);
+    setTimeout(() => a.focus(), 50);
   }
   /** the pad lost its sign-in (the password changed, the server restarted, …): the greeter asks for the password again,
       over the pad, which keeps its uncommitted work; resolves once signed in again */
@@ -210,8 +209,9 @@
     await App.load();
     SB.Features.applyTheme();
     let hello = null;
-    try { hello = await Net.get('/hello'); } catch (e) { if (e.status !== 404) { toast(e.message, 6000); } }
-    await G.show(hello, { term: mode === 'term' });
+    let denied = null;
+    try { hello = await Net.get('/hello'); } catch (e) { if (e.status === 403) denied = e; else if (e.status !== 404) { toast(e.message, 6000); } }
+    await G.show(hello, { term: mode === 'term', denied });
     if (mode === 'term') return;
     hello = await Net.get('/hello');
     if (mode === 'display') return display(hello);

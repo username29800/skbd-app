@@ -1444,7 +1444,7 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
       const r = await fetch('/api' + path, { method, headers, body: data, credentials: 'same-origin' });
       if (o.raw) { if (!r.ok) throw Object.assign(new Error('HTTP ' + r.status), { status: r.status }); return r; }
       let j = null; try { j = await r.json(); } catch (e) { /* not JSON */ }
-      if (!r.ok) throw Object.assign(new Error((j && j.error) || ('HTTP ' + r.status)), { status: r.status, code: j && j.code, retryAfter: j && j.retryAfter });
+      if (!r.ok) throw Object.assign(new Error((j && j.error) || ('HTTP ' + r.status)), { status: r.status, code: j && j.code, retryAfter: j && j.retryAfter, until: j && j.until });
       return j;
     },
     get(p) { return this.api('GET', p); }, post(p, b, o) { return this.api('POST', p, b || {}, o); }, del(p) { return this.api('DELETE', p); },
@@ -3710,6 +3710,7 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
         sub('m-inst', _t('인스턴스'), '🍱', () => F().instanceMenu()),
         bool('autoFlip', _t('커밋 후 자동 플립 (출력단)'), '⟳', () => !!(S.info && S.info.autoFlip), v => F().setAutoFlip(v), { when: isRoot }),
         sub('m-admin', _t('루트 관리'), '👑', () => F().adminMenu(), { when: isRoot }),
+        sub('m-sec', _t('보안'), '🛡', () => F().securityMenu(), { when: isRoot }),
         sub('m-session', 'skbd-session', '🏛', () => F().sessionMenu(), { when: () => isRoot() || session() }),
         act('logout', _t('로그아웃'), '⎋', () => F().logout()),
       ]),
@@ -4782,15 +4783,15 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
   };
   F.passwordDialog = async function () {
     const i = S.info.instance;
-    const old = h('input', { type: 'password', placeholder: _t('현재 비밀번호 (있을 때)'), autocomplete: 'current-password' }), nw = h('input', { type: 'password', placeholder: _t('새 비밀번호 (비우면 해제)'), autocomplete: 'new-password' });
+    const old = h('input', { type: 'password', placeholder: _t('현재 비밀번호'), autocomplete: 'current-password' }), nw = h('input', { type: 'password', placeholder: _t('새 비밀번호 (4자 이상)'), autocomplete: 'new-password' });
     const ok = await D.openDialog(_t('비밀번호'), h('div', { style: 'display:flex;flex-direction:column;gap:8px' }, i.password ? old : null, nw, h('div', { style: 'font-size:12px;color:var(--muted)' }, _t('솔트를 넣은 해시로 서버의 data/cred/에 저장됩니다'))), [['취소', false], ['저장', true, true]]);
     if (!ok) return;
     S.pwChanging = true; // the 'instances' event of this change must not ask this pad to sign in again
     try {
       await Net.post(`/instances/${i.id}`, { password: nw.value, oldPassword: old.value }); // the reply signs this pad in with the new password
-      S.info.instance.password = !!nw.value;
+      S.info.instance.password = true;
     } finally { S.pwChanging = false; }
-    toast(nw.value ? _t('비밀번호를 설정했습니다') : _t('비밀번호를 해제했습니다'));
+    toast(_t('비밀번호를 바꿨습니다'));
     if (SB.Greeter && SB.Greeter.recheck) SB.Greeter.recheck();
   };
   F.terminateSelf = async function () {
@@ -4821,7 +4822,43 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
       { id: 'adRename', label: _t('인스턴스 이름 바꾸기'), icon: '✎', kind: 'action', run: async () => { const x = await chooseInstance(_t('이름을 바꿀 인스턴스')); if (!x) return; const v = await D.askText(_t('새 이름'), x.name); if (v) await Net.post(`/instances/${x.id}`, { name: v.trim() }); } },
       { id: 'adVariant', label: _t('인스턴스 입력단 유형'), icon: '▤', kind: 'action', run: async () => { const x = await chooseInstance(_t('유형을 바꿀 인스턴스')); if (!x) return; const v = await D.choose(_t('입력단 유형'), ['integrated', 'synced', 'local-cached', 'dedicated'].map(k => ({ label: k, value: k }))); if (v) await Net.post(`/instances/${x.id}`, { variant: v }); } },
       { id: 'adTerm', label: _t('강제 종료 (비밀번호 없이)'), icon: '⏻', kind: 'action', run: async () => { const x = await chooseInstance(_t('종료할 인스턴스')); if (!x) return; if (await D.confirm(_t('강제 종료'), _t('{0} 인스턴스를 종료할까요?', x.id))) { await Net.post(`/instances/${x.id}/term`, { force: true }); toast(_t('종료했습니다')); } } },
-      { id: 'adNew', label: _t('새 인스턴스 만들기'), icon: '＋', kind: 'action', run: async () => { const r = await Net.post('/instances', {}); toast(location.origin + '/' + r.id, 6000); } },
+      { id: 'adNew', label: _t('새 인스턴스 만들기'), icon: '＋', kind: 'action', run: async () => {
+        const r = await Net.post('/instances', {});
+        const pw = await D.askText(_t('{0}의 비밀번호 (모든 인스턴스에 필요합니다. 비우면 그 주소의 gas2 화면에서 정합니다)', r.id), '', { type: 'password', keyboard: false });
+        if (pw) await Net.post(`/instances/${r.id}`, { password: pw });
+        toast(location.origin + '/' + r.id, 6000);
+      } },
+    ];
+  };
+  /* ---------------- the root's security settings: the IP drop list and the allowed proxies ---------------- */
+  const SEC = { data: null, busy: false };
+  F.securityStale = function () { SEC.data = null; };
+  async function secPost(body, done) { SEC.data = await Net.post('/security', body); toast(done); SB.UI.refresh(); }
+  F.securityMenu = function () {
+    if (!SEC.data) {
+      if (!SEC.busy) { SEC.busy = true; Net.get('/security').then(d => { SEC.data = d; }, e => toast(e.message)).finally(() => { SEC.busy = false; SB.UI.refresh(); }); }
+      return [tile('sec:wait', _t('불러오는 중…'), '⏳', 'action', () => {}, { wide: true })];
+    }
+    const d = SEC.data, when = t => new Date(t).toLocaleString([], { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+    return [
+      ssSub('secDrop', _t('차단 목록'), '⛔', () => d.drop.length
+        ? d.drop.map(x => tile('drop:' + x.ip, x.ip, '⛔', 'change', () => secPost({ action: 'unban', ip: x.ip }, _t('{0} 차단을 풀었습니다', x.ip)), { desc: _t('{0}까지 차단됨. 누르면 차단을 풀고 실패 횟수를 0으로 되돌립니다', when(x.until)), value: () => _t('~{0}', when(x.until)) }))
+        : ssNone('secDrop', _t('차단된 주소가 없습니다')), { value: () => String(d.drop.length) }),
+      tile('secBan', _t('주소 차단하기'), '＋', 'action', async () => {
+        const ip = await D.askText(_t('6시간 동안 차단할 IP 주소'), ''); if (!ip) return;
+        await secPost({ action: 'ban', ip }, _t('{0}을(를) 차단했습니다', ip));
+      }),
+      ssSub('secProxy', _t('허용 프록시'), '🛡', () => {
+        const env = d.proxies.env.map(ip => tile('penv:' + ip, ip, '🔒', 'action', () => toast(_t('서버 환경 변수(SB_TRUSTED_PROXIES)에서 허용한 프록시입니다')), { value: () => 'env' }));
+        const set = d.proxies.settings.map(ip => tile('pset:' + ip, ip, '🛡', 'change', () => secPost({ action: 'removeProxy', ip }, _t('{0} 프록시 허용을 뺐습니다', ip)), { desc: _t('누르면 이 프록시를 허용 목록에서 뺍니다') }));
+        const add = tile('padd', _t('프록시 허용하기'), '＋', 'action', async () => {
+          const ip = await D.askText(_t('허용할 프록시의 IP 주소 (이 서버에 직접 연결하는 주소)'), ''); if (!ip) return;
+          await secPost({ action: 'addProxy', ip }, _t('{0} 프록시를 허용했습니다', ip));
+        });
+        return env.concat(set, [add]);
+      }, { value: () => String(d.proxies.env.length + d.proxies.settings.length) }),
+      tile('secYou', _t('지금 접속한 주소'), 'ⓘ', 'action', () => toast(d.you), { value: () => d.you }),
+      tile('secReload', _t('다시 불러오기'), '⟳', 'action', () => { SEC.data = null; SB.UI.refresh(); }),
     ];
   };
   /* ---------------- skbd-session: permission management as a button menu ----------------
@@ -5141,7 +5178,7 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
   /* ---------------- gas2-mdl ---------------- */
   const TIPS = [
     _t('플립 버튼을 길게 누르면 커밋하고 입력단을 종료합니다.'), _t('커밋하기 전에 다른 입력단이 먼저 커밋했다면, 플립으로 받아온 뒤 다시 커밋하세요.'),
-    _t('quiver 양쪽 끝 버튼으로 영역별 마지막 기능을 바로 불러올 수 있습니다.'), _t('/inst 로 접속하면 새 인스턴스가 만들어집니다.'),
+    _t('quiver 양쪽 끝 버튼으로 영역별 마지막 기능을 바로 불러올 수 있습니다.'), _t('루트 인스턴스에 로그인한 브라우저에서 /inst로 접속하면 새 인스턴스가 만들어집니다.'),
     _t('세그먼트를 선택한 채 그리면, 커밋할 때 선택한 세그먼트에 자동으로 합쳐집니다.'), _t('가상 세그먼트는 커밋되지 않는 주석 레이어입니다.'),
     _t('auto viewport는 1/2의 거듭제곱 단위로 캔버스의 일부를 확대합니다.'), _t('line src와 line dst 점을 여러 개 찍으면 개수의 곱만큼 직선이 그려집니다.'),
     _t('히스토리 탐색기에서 원하는 지점으로 되돌릴 수 있습니다.'), _t('메뉴 항목을 한 번 누르면 크게 보이고, 한 번 더 누르면 실행됩니다.'),
@@ -5167,6 +5204,10 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
     return new Promise(resolve => {
       const { g, tip } = greeterShell();
       const i = hello && hello.instance;
+      if (!i && o.denied) { // the server turned this browser away before any instance (see deniedText)
+        g.append(h('div', { class: 'who' }, deniedText(o.denied)), h('div', { class: 'row' }, h('button', { onclick: () => location.reload() }, _t('다시 시도'))));
+        return;
+      }
       if (!i) {
         g.append(h('div', { class: 'who' }, _t('없는 인스턴스입니다'), h('small', null, parts[0] || '')), h('div', { class: 'row' }, h('a', { href: '/' }, h('button', null, _t('루트로'))), ' ', h('a', { href: '/inst' }, h('button', null, _t('새 인스턴스')))));
         return;
@@ -5174,8 +5215,10 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
       const err = h('div', { class: 'err' });
       g.append(h('div', { class: 'who' }, i.name, h('small', null, i.id === 'root' ? _t('루트 인스턴스') : i.id)));
       if (i.greeting) g.append(h('div', { class: 'greeting' }, i.greeting)); // the instance's own greeting (customizable)
-      // the first run: no root password yet. gas2 asks for it here, and nothing else opens until it is set
-      if (hello.rootReady === false) { rootSetup(g, err, i, hello, o, resolve); return; }
+      // no root password yet: it is set on the server's console (passwordinit or typed in), nothing opens before
+      if (hello.rootReady === false) { g.append(h('div', { class: 'err' }, _t('서버 콘솔에서 루트 비밀번호를 먼저 설정하세요 (passwordinit 파일 또는 서버를 켤 때 입력)'))); return; }
+      // every instance needs a password: one without opens only for the root session, which sets it here
+      if (hello.needsPassword) { initPassword(g, err, i, resolve); return; }
       g.append(tip);
       if (o.msg) g.append(h('div', { class: 'date' }, o.msg));
       let submit = null, waitT = null;
@@ -5195,56 +5238,49 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
         if (submit && submit.disabled) return;
         try {
           if (o.term) { await Net.post(`/instances/${i.id}/term`, { password: pw }); g.replaceChildren(h('div', { class: 'who' }, _t('인스턴스 {0} 종료됨', i.id)), h('a', { href: '/' }, h('button', null, _t('루트로')))); return; }
-          if (i.password) await Net.post('/login', { inst: i.id, password: pw });
+          await Net.post('/login', { inst: i.id, password: pw });
           await SB.Features.restoreClientFile().catch(() => false); // file-oriented storage: read the remembered file (needs this click)
           g.classList.add('hidden'); clearInterval(clockT); resolve();
         } catch (e) {
           if (e.status === 429 && e.code === 'rate') { wait(e.retryAfter || 10); return; }
+          if (e.code === 'banned') { err.textContent = deniedText(e); if (submit) submit.disabled = true; return; }
           err.textContent = e.status === 403 ? _t('비밀번호가 맞지 않습니다') : e.message;
         }
       };
-      // a password instance always asks, even when this browser is still signed in from earlier (a session cookie lives
-      // until the browser closes; without this the greeter showed only 시작하기 until then)
-      if (i.password) {
-        const pw = h('input', { type: 'password', placeholder: _t('비밀번호'), autocomplete: 'current-password' });
-        submit = h('button', { class: 'primary' }, o.term ? _t('종료') : _t('들어가기'));
-        g.append(h('form', { onsubmit: e => { e.preventDefault(); go(pw.value); } }, pw, submit), err);
-        setTimeout(() => pw.focus(), 50);
-      } else {
-        g.append(h('button', { class: 'primary', style: 'font-size:18px;padding:10px 26px', onclick: () => go('') }, o.term ? _t('종료') : _t('시작하기')), err);
-      }
+      // every instance has a password, and gas2 always asks for it, even when this browser is still signed in
+      const pw = h('input', { type: 'password', placeholder: _t('비밀번호'), autocomplete: 'current-password' });
+      submit = h('button', { class: 'primary' }, o.term ? _t('종료') : _t('들어가기'));
+      g.append(h('form', { onsubmit: e => { e.preventDefault(); go(pw.value); } }, pw, submit), err);
+      setTimeout(() => pw.focus(), 50);
     });
   };
-  /** gas2 on a server whose root instance has no password yet: it asks for one (twice); then the greeter goes on as usual
-      (the root instance is signed in by it; another instance shows its own greeter again) */
-  function rootSetup(g, err, i, hello, o, resolve) {
-    const a = h('input', { type: 'password', placeholder: _t('새 루트 비밀번호 (4자 이상)'), autocomplete: 'new-password' });
+  /** why the server turned this browser away (dropped address, proxy not allowed, an instance without a password) */
+  function deniedText(e) {
+    if (e.code === 'banned') return _t('로그인에 너무 많이 실패해 이 주소는 {0}까지 차단됐습니다', new Date(e.until || Date.now() + (e.retryAfter || 0) * 1000).toLocaleString());
+    if (e.code === 'untrusted-proxy') return _t('허용되지 않은 프록시를 거친 연결입니다. 루트 인스턴스의 보안 설정이나 서버의 SB_TRUSTED_PROXIES에서 프록시를 허용해야 합니다');
+    if (e.code === 'no-password') return _t('이 인스턴스에는 아직 비밀번호가 없습니다. 루트 인스턴스에 로그인한 브라우저에서 열면 비밀번호를 정할 수 있습니다');
+    return e.message || _t('접속할 수 없습니다');
+  }
+  /** gas2 on an instance without a password, opened by the root session: its password is set here (twice), and the
+      instance is signed in with it */
+  function initPassword(g, err, i, resolve) {
+    const a = h('input', { type: 'password', placeholder: _t('새 비밀번호 (4자 이상)'), autocomplete: 'new-password' });
     const b = h('input', { type: 'password', placeholder: _t('한 번 더'), autocomplete: 'new-password' });
-    const btn = h('button', { class: 'primary' }, _t('루트 비밀번호 설정'));
-    // from another machine the server asks for the one-time code it printed on its own console (so a stranger who
-    // reaches the server first cannot claim the root); from the server's machine itself no code is needed
-    const code = hello.setupCode ? h('input', { type: 'text', placeholder: _t('설정 코드 (서버 콘솔에 표시됨)'), autocomplete: 'off' }) : null;
+    const btn = h('button', { class: 'primary' }, _t('비밀번호 설정'));
     g.append(h('div', { class: 'setup' },
-      h('b', null, _t('루트 비밀번호를 먼저 설정하세요')),
-      h('div', null, _t('이 sboard 서버에는 아직 루트 비밀번호가 없습니다. 설정하기 전에는 어떤 인스턴스의 기능도 쓸 수 없습니다.')),
-      code ? h('div', null, _t('다른 기기에서 설정할 때는 서버를 켠 콘솔에 표시된 설정 코드가 필요합니다.')) : null,
+      h('b', null, _t('이 인스턴스의 비밀번호를 정하세요')),
+      h('div', null, _t('모든 인스턴스에는 비밀번호가 필요합니다. 루트 인스턴스에 로그인되어 있어서 여기에서 정할 수 있습니다.')),
       h('form', { onsubmit: async e => {
         e.preventDefault(); err.textContent = '';
         if (a.value.length < 4) { err.textContent = _t('4자 이상으로 정하세요'); return; }
         if (a.value !== b.value) { err.textContent = _t('두 비밀번호가 다릅니다'); return; }
         btn.disabled = true;
         try {
-          await Net.post('/setup', code ? { password: a.value, code: code.value } : { password: a.value });
-          const h2 = await Net.get('/hello');
-          if (i.id === 'root') { g.classList.add('hidden'); clearInterval(clockT); resolve(); return; } // signed in as root by the setup
-          G.show(h2, Object.assign({}, o, { msg: _t('루트 비밀번호를 설정했습니다') })).then(resolve);
-        } catch (x) {
-          btn.disabled = false;
-          err.textContent = x.code === 'setup-code' ? _t('설정 코드가 맞지 않습니다 (서버 콘솔을 확인하세요)')
-            : x.status === 429 ? _t('시도가 너무 많습니다. {0}초 뒤에 다시 시도하세요', x.retryAfter || 10) : x.message;
-        }
-      } }, code, a, b, btn)), err);
-    setTimeout(() => (code || a).focus(), 50);
+          await Net.post(`/instances/${i.id}/initpw`, { password: a.value }); // signs this instance in too
+          g.classList.add('hidden'); clearInterval(clockT); resolve();
+        } catch (x) { btn.disabled = false; err.textContent = x.message; }
+      } }, a, b, btn)), err);
+    setTimeout(() => a.focus(), 50);
   }
   /** the pad lost its sign-in (the password changed, the server restarted, …): the greeter asks for the password again,
       over the pad, which keeps its uncommitted work; resolves once signed in again */
@@ -5340,8 +5376,9 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
     await App.load();
     SB.Features.applyTheme();
     let hello = null;
-    try { hello = await Net.get('/hello'); } catch (e) { if (e.status !== 404) { toast(e.message, 6000); } }
-    await G.show(hello, { term: mode === 'term' });
+    let denied = null;
+    try { hello = await Net.get('/hello'); } catch (e) { if (e.status === 403) denied = e; else if (e.status !== 404) { toast(e.message, 6000); } }
+    await G.show(hello, { term: mode === 'term', denied });
     if (mode === 'term') return;
     hello = await Net.get('/hello');
     if (mode === 'display') return display(hello);

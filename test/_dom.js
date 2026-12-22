@@ -32,12 +32,13 @@ function setup(base) {
   g.addEventListener = () => {}; g.location = { pathname: '/', origin: base, reload() {} };
   g.ImageData = class { constructor(d, w, h) { this.data = d; this.width = w; this.height = h; } };
   const realFetch = g.__realFetch || fetch; g.__realFetch = realFetch;
-  const jar = {};
+  const jar = {}; g.__jar = jar;
   g.fetch = async (url, o) => {
     o = Object.assign({}, o); o.headers = Object.assign({}, o.headers);
-    const inst = o.headers['x-sb-instance'] || 'root'; if (jar[inst]) o.headers.cookie = jar[inst];
+    const ck = Object.entries(jar).filter(([, v]) => v).map(([k, v]) => k + '=' + v).join('; '); // like a browser: every cookie
+    if (ck) o.headers.cookie = ck;
     const r = await realFetch(base + url, o);
-    const sc = r.headers.get('set-cookie'); if (sc) jar[inst] = sc.split(';')[0];
+    const sc = r.headers.get('set-cookie'); if (sc) { const [k, v] = sc.split(';')[0].split('='); jar[k] = /Max-Age=0/.test(sc) ? '' : v; }
     return r;
   };
   const root = path.join(__dirname, '..');

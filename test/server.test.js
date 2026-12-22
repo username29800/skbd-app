@@ -7,24 +7,27 @@ const R = require('../shared/raster.js'), C = require('../shared/codec.js');
 async function boot(o) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-'));
   const html = path.join(dir, 'index.html'); fs.writeFileSync(html, '<!doctype html><title>pad</title>');
-  const app = createApp(Object.assign({ dataDir: path.join(dir, 'data'), htmlFile: html, finalDelay: 50, pollWait: 200 }, o));
+  const app = createApp(Object.assign({ dataDir: path.join(dir, 'data'), htmlFile: html, finalDelay: 50, pollWait: 200 }, o && o.noRoot ? {} : { rootPassword: 'rootpw' }, o));
   await new Promise(r => app.server.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${app.server.address().port}`;
-  const jar = {};
+  const jar = {}; // a browser's cookies (one per instance it signed in to), sent with every call (o2.bare: none)
   async function call(method, p, body, o2) {
     o2 = o2 || {};
     const headers = { 'x-sb-instance': o2.inst || 'root' };
-    if (jar[o2.inst || 'root']) headers.cookie = jar[o2.inst || 'root'];
+    const ck = Object.entries(jar).filter(([, v]) => v).map(([k, v]) => k + '=' + v).join('; ');
+    if (ck && !o2.bare) headers.cookie = ck;
     Object.assign(headers, o2.headers || {});
     let data;
     if (body !== undefined) { data = Buffer.from(JSON.stringify(body)); headers['content-type'] = 'application/json'; if (o2.gzip) { data = zlib.gzipSync(data); headers['content-encoding'] = 'gzip'; } }
     const r = await fetch(base + p, { method, headers, body: data, redirect: 'manual' });
-    const sc = r.headers.get('set-cookie'); if (sc) jar[o2.inst || 'root'] = sc.split(';')[0];
+    const sc = r.headers.get('set-cookie'); if (sc && !o2.bare) { const [k, v] = sc.split(';')[0].split('='); jar[k] = v; }
     const t = await r.text(); let j; try { j = JSON.parse(t); } catch (e) { j = t; }
     return { status: r.status, body: j, headers: r.headers };
   }
-  if (!(o && o.noSetup)) assert.strictEqual((await call('POST', '/api/setup', { password: 'rootpw' })).status, 200); // gas2's first run: the root password (signs root in)
-  return { app, base, call, dir };
+  /** an instance with a password, signed in in this browser */
+  async function enter(id, pw) { await app.inst.setPassword(id, pw || 'pw-' + id); assert.strictEqual((await call('POST', '/api/login', { inst: id, password: pw || 'pw-' + id })).status, 200); }
+  if (!(o && o.noRoot)) assert.strictEqual((await call('POST', '/api/login', { inst: 'root', password: 'rootpw' })).status, 200);
+  return { app, base, call, dir, jar, enter };
 }
 const ink = (x, y) => { const s = R.strokeRaster([[[x, y], [x + 20, y + 5]]], 3, 0, [0, 0, 0, 255]); return `${s.x},${s.y},${s.r.w},${s.r.h},${C.encodeSource(s.r)}`; };
 
@@ -54,10 +57,10 @@ test('commit protocol: approval, head, stale, final apply', async () => {
 });
 
 test('two approvals queue up; the second waits for the first', async () => {
-  const { app, call } = await boot();
+  const { app, call, enter } = await boot();
   try {
     const h = await call('GET', '/api/hello'); const cid = h.body.rootCanvas;
-    const i = await call('GET', '/inst'); const other = i.headers.get('location').slice(1);
+    const i = await call('GET', '/inst'); const other = i.headers.get('location').slice(1); await enter(other);
     const a1 = await call('POST', `/api/canvases/${cid}/approve`, { rev: 0 });
     const a2 = await call('POST', `/api/canvases/${cid}/approve`, { rev: 0 }, { inst: other });
     const early = await call('POST', `/api/canvases/${cid}/commit`, { approval: a2.body.approval, ops: [] }, { inst: other });
@@ -80,38 +83,51 @@ test('approval times out after the timeout', async () => {
   } finally { await app.close(); }
 });
 
-test('instances: /inst, password, capabilities, /term', async () => {
+test('instances: /inst needs the root session, every instance a password, capabilities, /term', async () => {
   const { app, call } = await boot();
   try {
+    assert.strictEqual((await call('GET', '/inst', undefined, { bare: true })).status, 403, 'no root session: no new instance');
     const r = await call('GET', '/inst'); assert.strictEqual(r.status, 302);
     const id = r.headers.get('location').slice(1); assert.ok(/^[a-z]+\d{4}$/.test(id));
-    const set = await call('POST', `/api/instances/${id}`, { password: 'pw1' }, { inst: id });
+    // no password yet: closed to everyone but the root session, which sets it (gas2)
+    assert.strictEqual((await call('GET', '/api/hello', undefined, { inst: id, bare: true })).body.code, 'no-password');
+    assert.strictEqual((await call('GET', '/api/canvases', undefined, { inst: id })).status, 401, 'no session without a password');
+    const h0 = await call('GET', '/api/hello', undefined, { inst: id }); assert.strictEqual(h0.body.needsPassword, true);
+    assert.strictEqual((await call('POST', `/api/instances/${id}/initpw`, { password: 'pw1a' }, { bare: true })).body.code, 'root-session');
+    const set = await call('POST', `/api/instances/${id}/initpw`, { password: 'pw1a' });
     assert.strictEqual(set.status, 200);
-    assert.ok(/^sb_[a-z]+\d{4}=/.test(set.headers.get('set-cookie') || ''), 'the instance that set its own password stays signed in');
+    assert.ok(/^sb_[a-z]+\d{4}=[^;]+; .*Max-Age=43200/.test(set.headers.get('set-cookie') || ''), 'and signed in, with an expiring session');
+    assert.strictEqual((await call('POST', `/api/instances/${id}/initpw`, { password: 'pw2a' })).status, 409, 'only the first one');
+    assert.strictEqual((await call('GET', '/api/canvases', undefined, { inst: id })).status, 200);
+    assert.strictEqual((await call('POST', `/api/instances/${id}`, { password: '', oldPassword: 'pw1a' }, { inst: id })).body.code, 'password-required', 'never removed');
+    assert.strictEqual((await call('POST', `/api/instances/${id}`, { password: 'pw1a', oldPassword: 'pw1a' }, { inst: id })).status, 200, 'changed: stays signed in');
     assert.strictEqual((await call('GET', '/api/canvases', undefined, { inst: id })).status, 200);
     await call('POST', '/api/logout', { inst: id }, { inst: id }); // a browser without that sign-in
     const cred = JSON.parse(fs.readFileSync(path.join(app.store.dir, 'cred', id + '.json')));
-    assert.ok(cred.salt && cred.hash && !JSON.stringify(cred).includes('pw1'));
+    assert.ok(cred.salt && cred.hash && !JSON.stringify(cred).includes('pw1a'));
+    let clock = Date.now(); app.inst.gate.now = () => clock; clock += 60e3; // later: a new login window (2 tries each)
     assert.strictEqual((await call('GET', '/api/canvases', undefined, { inst: id })).status, 401);
     assert.strictEqual((await call('POST', '/api/login', { inst: id, password: 'no' })).status, 403);
-    assert.strictEqual((await call('POST', '/api/login', { inst: id, password: 'pw1' }, { inst: id })).status, 200);
-    let clock = Date.now(); app.inst.gate.now = () => clock; clock += 60e3; // later: a new login window (2 tries each)
+    assert.strictEqual((await call('POST', '/api/login', { inst: id, password: 'pw1a' }, { inst: id })).status, 200);
+    clock += 60e3;
     assert.strictEqual((await call('GET', '/api/canvases', undefined, { inst: id })).status, 200);
     await call('POST', `/api/instances/${id}`, { caps: ['sync/read'] });
     const h = await call('GET', '/api/hello', undefined, { inst: id });
     const ap = await call('POST', `/api/canvases/${h.body.rootCanvas}/approve`, { rev: 0 }, { inst: id });
     assert.strictEqual(ap.body.code, 'capability');
+    assert.strictEqual((await call('GET', `/${id}/term`)).status, 200, 'a GET only shows gas2');
+    assert.ok(app.inst.get(id), 'and terminates nothing');
     assert.strictEqual((await call('POST', `/api/instances/${id}/term`, { password: 'x' })).status, 403);
-    assert.strictEqual((await call('POST', `/api/instances/${id}/term`, { password: 'pw1' })).status, 200);
+    assert.strictEqual((await call('POST', `/api/instances/${id}/term`, { password: 'pw1a' })).status, 200);
     assert.ok(!app.inst.get(id));
   } finally { await app.close(); }
 });
 
 test('session mode: role build masking, hierarchy, snippet stores', async () => {
-  const { app, call } = await boot();
+  const { app, call, enter } = await boot();
   try {
     await call('POST', '/api/session', { on: true });
-    const p = (await call('POST', '/api/instances', {})).body.id;
+    const p = (await call('POST', '/api/instances', {})).body.id; await enter(p);
     await call('POST', `/api/instances/${p}`, { role: 'editor' });
     assert.deepStrictEqual((await call('GET', '/api/hello', undefined, { inst: p })).body.instance.caps.sort(), ['sync/read', 'sync/write', 'sys/segment']);
     // p builds a role from manager (more than p has): masked down to p's own capabilities
@@ -123,10 +139,10 @@ test('session mode: role build masking, hierarchy, snippet stores', async () => 
     assert.ok(fs.existsSync(path.join(app.store.dir, 'cred', 'role', 'presets', p + '_helper.json')));
     // p cannot create children without sys/destructive; root makes one and puts it under p
     assert.strictEqual((await call('POST', '/api/instances', {}, { inst: p })).status, 403);
-    const ch = (await call('POST', '/api/instances', {})).body.id;
+    const ch = (await call('POST', '/api/instances', {})).body.id; await enter(ch);
     await call('POST', `/api/instances/${ch}`, { parent: p });
     assert.strictEqual((await call('POST', `/api/instances/${ch}`, { role: p + '_helper' }, { inst: p })).status, 200);
-    const other = (await call('POST', '/api/instances', {})).body.id;
+    const other = (await call('POST', '/api/instances', {})).body.id; await enter(other);
     assert.strictEqual((await call('POST', `/api/instances/${other}`, { role: 'viewer' }, { inst: p })).status, 403);
     // snippet stores: p reads its child's store
     const r = R.filled(2, 2, [1, 2, 3, 255]);
@@ -183,46 +199,124 @@ test('gas2 login limit: 10 s windows from the first contact, 2 tries each; tries
   t += GATE_WINDOW; g.check('lime5678', '10.0.1.1'); // the next stretch takes tries again
 });
 
-test('gas2 first run: no root password, nothing answers but hello and the setup; then the limit over HTTP', async () => {
-  const { app, call } = await boot({ noSetup: true });
+test('no root password yet (set on the console): nothing answers but hello', async () => {
+  const { app, call } = await boot({ noRoot: true });
   try {
     const h = await call('GET', '/api/hello'); assert.strictEqual(h.body.rootReady, false);
     assert.strictEqual((await call('GET', '/api/canvases')).body.code, 'root-setup');
     assert.strictEqual((await call('POST', '/api/login', { inst: 'root', password: 'x' })).body.code, 'root-setup');
-    assert.strictEqual((await call('GET', '/inst')).status, 200, '/inst makes no instance before the setup (the page shows gas2)');
-    assert.strictEqual(Object.keys(app.inst.list).length, 1);
-    // the first to reach the server cannot claim root: from elsewhere (here: relayed by a proxy) the console's code is needed
-    const relayed = { headers: { 'x-forwarded-for': '203.0.113.9' } };
-    assert.strictEqual(h.body.setupCode, false, 'from this machine: no code');
-    assert.strictEqual((await call('GET', '/api/hello', undefined, relayed)).body.setupCode, true, 'from elsewhere: the code');
-    assert.strictEqual((await call('POST', '/api/setup', { password: 'stolen1' }, relayed)).body.code, 'setup-code');
-    assert.strictEqual((await call('POST', '/api/setup', { password: 'stolen1', code: 'NOPE' }, relayed)).body.code, 'setup-code');
-    assert.strictEqual((await call('POST', '/api/setup', { password: 'stolen1', code: 'NOPE' }, relayed)).status, 429, 'code guesses count like logins');
-    assert.strictEqual((await call('POST', '/api/setup', { password: 'abc' })).body.code, 'root-password', 'at least 4 characters');
-    assert.strictEqual((await call('POST', '/api/setup', { password: 'root1234' })).status, 200);
-    assert.strictEqual((await call('POST', '/api/setup', { password: 'other' })).status, 409, 'only once');
-    assert.strictEqual((await call('GET', '/api/canvases')).status, 200, 'the setup signed root in');
-    assert.strictEqual((await call('POST', '/api/instances/root', { password: '' })).body.code, 'root-password', 'the root keeps a password');
-    // the limit, over HTTP: a stranger's wrong tries get 429 with how long to wait
-    const codes = [];
-    for (let k = 0; k < 3; k++) { const r = await call('POST', '/api/login', { inst: 'root', password: 'nope' }, { inst: 'x' }); codes.push(r.status + (r.body.retryAfter ? ':' + r.body.retryAfter : '')); }
-    assert.deepStrictEqual(codes.slice(0, 2), ['403', '403']); assert.ok(/^429:\d+$/.test(codes[2]), codes[2]);
-    // a login's body is read small, before anyone is signed in
-    assert.strictEqual((await call('POST', '/api/login', { inst: 'root', password: 'x'.repeat(20000) }, { inst: 'y' })).status, 413);
-    // the greeting: set by the instance, shown by hello before signing in
-    await call('POST', '/api/instances/root', { greeting: '  어서 오세요  ' });
-    assert.strictEqual(app.inst.public('root').greeting, '어서 오세요');
+    assert.strictEqual((await call('POST', '/api/setup', { password: 'stolen1' })).body.code, 'root-setup', 'no setup over the network');
+    assert.strictEqual((await call('GET', '/inst')).status, 403);
+    // passwordinit: a salt and its scrypt hash
+    const { hashPassword } = require('../server/instances.js'), hp = hashPassword('fromfile1');
+    app.inst.setPasswordHash('root', hp.salt, hp.hash);
+    assert.strictEqual((await call('POST', '/api/login', { inst: 'root', password: 'fromfile1' })).status, 200);
+    assert.throws(() => app.inst.setPasswordHash('root', 'salt', 'nothex'), e => e.code === 'passwordinit');
   } finally { await app.close(); }
 });
 
-test('gas2 first run from another machine: the one-time code from the console sets the root password', async () => {
-  const { app, call } = await boot({ noSetup: true, setupCode: 'C0FFEE1234' });
+test('gas2 login limit over HTTP; small login bodies; greeting; sessions expire', async () => {
+  const { app, call } = await boot();
   try {
-    assert.strictEqual(app.setupCode, 'C0FFEE1234');
-    const relayed = { headers: { 'x-forwarded-for': '198.51.100.4' } };
-    assert.strictEqual((await call('POST', '/api/setup', { password: 'root5678', code: ' c0ffee1234 ' }, relayed)).status, 200);
-    assert.strictEqual(app.inst.rootReady(), true);
+    let clock = Date.now() + 60e3; app.inst.gate.now = () => clock; // a fresh login window
+    const codes = [];
+    for (let k = 0; k < 3; k++) { const r = await call('POST', '/api/login', { inst: 'root', password: 'nope' }, { bare: true }); codes.push(r.status + (r.body.retryAfter ? ':' + r.body.retryAfter : '')); }
+    assert.deepStrictEqual(codes.slice(0, 2), ['403', '403']); assert.ok(/^429:\d+$/.test(codes[2]), codes[2]);
+    assert.strictEqual((await call('POST', '/api/login', { inst: 'root', password: 'x'.repeat(20000) }, { bare: true })).status, 413);
+    await call('POST', '/api/instances/root', { greeting: '  어서 오세요  ' });
+    assert.strictEqual(app.inst.public('root').greeting, '어서 오세요');
+    // the session id expires (12 h by default)
     assert.strictEqual((await call('GET', '/api/canvases')).status, 200);
+    const real = app.inst.now; app.inst.now = () => real() + 12 * 3600e3 + 1;
+    try { assert.strictEqual((await call('GET', '/api/canvases')).status, 401, 'expired'); } finally { app.inst.now = real; }
+    assert.strictEqual((await call('GET', '/api/canvases')).status, 401, 'and gone');
+  } finally { await app.close(); }
+});
+
+test('proxies: only allowed ones; the client address is the last one the allowed proxy was handed', async () => {
+  const { app, call } = await boot();
+  try {
+    const xff = v => ({ headers: { 'x-forwarded-for': v }, bare: true });
+    assert.strictEqual((await call('GET', '/api/hello', undefined, xff('203.0.113.9'))).body.code, 'untrusted-proxy', 'a proxy (or a tunnel on this machine) not allowed');
+    const pg = await call('GET', '/', undefined, xff('203.0.113.9')); assert.strictEqual(pg.status, 403); assert.ok(/프록시/.test(pg.body));
+    // the root allows 127.0.0.1 (here: the test's own connection) as a proxy
+    assert.strictEqual((await call('POST', '/api/security', { action: 'addProxy', ip: '127.0.0.1' })).status, 200);
+    const seen = [];
+    const orig = app.security.client.bind(app.security); app.security.client = req => { const c = orig(req); seen.push(c.ip); return c; };
+    await call('GET', '/api/hello', undefined, xff('6.6.6.6, 198.51.100.7'));
+    assert.strictEqual(seen.pop(), '198.51.100.7', 'not the first value (anyone can write that)');
+    await call('GET', '/api/hello', undefined, { bare: true });
+    assert.strictEqual(seen.pop(), '127.0.0.1');
+  } finally { await app.close(); }
+});
+
+test('the drop list: 30 failed logins in an hour drop the address for 6 hours; the root reads and edits it', async () => {
+  const { app, call, dir } = await boot({ trustedProxies: ['127.0.0.1'] });
+  try {
+    let clock = Date.now(); app.inst.gate.now = () => clock;
+    const as = ip => ({ headers: { 'x-forwarded-for': ip }, bare: true });
+    for (let k = 0; k < 29; k++) { clock += 30e3; assert.strictEqual((await call('POST', '/api/login', { inst: 'root', password: 'no' + k }, as('198.51.100.20'))).status, 403); }
+    assert.strictEqual((await call('GET', '/api/hello', undefined, as('198.51.100.20'))).status, 200, '29: not yet');
+    clock += 30e3; await call('POST', '/api/login', { inst: 'root', password: 'no' }, as('198.51.100.20'));
+    const h = await call('GET', '/api/hello', undefined, as('198.51.100.20'));
+    assert.strictEqual(h.body.code, 'banned'); assert.ok(h.body.until > Date.now() + 5.9 * 3600e3);
+    assert.strictEqual((await call('POST', '/api/login', { inst: 'root', password: 'rootpw' }, as('198.51.100.20'))).body.code, 'banned', 'from every instance, the right password too');
+    assert.strictEqual((await call('GET', '/', undefined, as('198.51.100.20'))).status, 403, 'the pages too');
+    assert.strictEqual((await call('GET', '/api/hello', undefined, as('198.51.100.21'))).status, 200, 'another address is not');
+    const drop = fs.readFileSync(path.join(dir, 'data', 'security', 'drop'), 'utf8');
+    assert.ok(/^198\.51\.100\.20 \d{13}\n$/.test(drop), 'plain text: address and ban start: ' + drop);
+    // a client with a valid session id is not checked
+    const withSession = { headers: { 'x-forwarded-for': '198.51.100.20' } };
+    assert.strictEqual((await call('GET', '/api/canvases', undefined, withSession)).status, 200);
+    // the root reads the list and lifts the ban; the count starts over
+    const list = (await call('GET', '/api/security')).body;
+    assert.deepStrictEqual(list.drop.map(x => x.ip), ['198.51.100.20']);
+    assert.strictEqual((await call('POST', '/api/security', { action: 'unban', ip: '198.51.100.20' })).body.drop.length, 0);
+    assert.strictEqual((await call('GET', '/api/hello', undefined, as('198.51.100.20'))).status, 200);
+    clock += 30e3; await call('POST', '/api/login', { inst: 'root', password: 'no' }, as('198.51.100.20'));
+    assert.strictEqual((await call('GET', '/api/hello', undefined, as('198.51.100.20'))).status, 200, 'one failure after the reset is not 31');
+    // the root can drop an address by hand; a line removed from the file by hand lifts it (and resets its count)
+    assert.strictEqual((await call('POST', '/api/security', { action: 'ban', ip: '203.0.113.50' })).status, 200);
+    assert.strictEqual((await call('GET', '/api/hello', undefined, as('203.0.113.50'))).body.code, 'banned');
+    fs.writeFileSync(path.join(dir, 'data', 'security', 'drop'), '');
+    assert.strictEqual((await call('GET', '/api/hello', undefined, as('203.0.113.50'))).status, 200);
+    // the ban ends after 6 hours
+    await call('POST', '/api/security', { action: 'ban', ip: '203.0.113.51' });
+    const real = app.security.now; app.security.now = () => real() + 6 * 3600e3 + 1;
+    try { assert.strictEqual((await call('GET', '/api/hello', undefined, as('203.0.113.51'))).status, 200); } finally { app.security.now = real; }
+    assert.ok(!/203\.0\.113\.51/.test(fs.readFileSync(path.join(dir, 'data', 'security', 'drop'), 'utf8')));
+    // only the root
+    const other = app.inst.create({}).id; await app.inst.setPassword(other, 'otherpw');
+    await call('POST', '/api/login', { inst: other, password: 'otherpw' });
+    assert.strictEqual((await call('GET', '/api/security', undefined, { inst: other })).body.code, 'root-only');
+  } finally { await app.close(); }
+});
+
+test('this machine (loopback, not through a proxy) is never dropped', async () => {
+  const { app, call } = await boot();
+  try {
+    let clock = Date.now(); app.inst.gate.now = () => clock;
+    for (let k = 0; k < 32; k++) { clock += 30e3; await call('POST', '/api/login', { inst: 'root', password: 'no' }, { bare: true }); }
+    assert.strictEqual((await call('GET', '/api/hello', undefined, { bare: true })).status, 200);
+    assert.strictEqual(app.security.list().length, 0);
+  } finally { await app.close(); }
+});
+
+test('HTTPS: the server answers over TLS and its cookies are Secure', async () => {
+  const { execFileSync } = require('child_process');
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'sbt-'));
+  try { execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-subj', '/CN=localhost', '-days', '1', '-keyout', path.join(d, 'k.pem'), '-out', path.join(d, 'c.pem')], { stdio: 'ignore' }); } catch (e) { console.log('       (no openssl here: skipped)'); return; }
+  const app = createApp({ dataDir: path.join(d, 'data'), htmlFile: __filename, rootPassword: 'rootpw', tls: { key: fs.readFileSync(path.join(d, 'k.pem')), cert: fs.readFileSync(path.join(d, 'c.pem')) } });
+  await new Promise(r => app.server.listen(0, '127.0.0.1', r));
+  try {
+    const https = require('https');
+    const res = await new Promise((resolve, reject) => {
+      const rq = https.request({ host: '127.0.0.1', port: app.server.address().port, path: '/api/login', method: 'POST', rejectUnauthorized: false, headers: { 'content-type': 'application/json' } }, resolve);
+      rq.on('error', reject); rq.end(JSON.stringify({ inst: 'root', password: 'rootpw' }));
+    });
+    assert.strictEqual(res.statusCode, 200);
+    assert.ok(/; Secure/.test(res.headers['set-cookie'][0]));
+    res.resume();
   } finally { await app.close(); }
 });
 

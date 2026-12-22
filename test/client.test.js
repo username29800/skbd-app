@@ -7,11 +7,11 @@ let app, base, SB;
 
 async function start() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sbc-'));
-  app = createApp({ dataDir: path.join(dir, 'data'), htmlFile: __filename, finalDelay: 30, pollWait: 100 });
+  app = createApp({ dataDir: path.join(dir, 'data'), htmlFile: __filename, finalDelay: 30, pollWait: 100, rootPassword: 'rootpw' });
   await new Promise(r => app.server.listen(0, '127.0.0.1', r));
   base = `http://127.0.0.1:${app.server.address().port}`;
   SB = require('./_dom.js').setup(base);
-  await SB.Net.post('/setup', { password: 'rootpw' }); // gas2's first run: the root password (signs root in)
+  await SB.Net.post('/login', { inst: 'root', password: 'rootpw' });
   const hello = await SB.Net.get('/hello');
   SB.S.info = hello; SB.S.canvases = hello.canvases;
   await SB.App.openCanvas(hello.rootCanvas);
@@ -77,8 +77,9 @@ test('erase subtracts from every segment it meets (one copy per extra target)', 
 test('a stale pad is refused until it flips; flip keeps its own changes on top', async () => {
   const S = SB.S, App = SB.App;
   // someone else commits first
-  const fetch = global.__realFetch; const r = await fetch(base + '/inst', { redirect: 'manual' }); const other = r.headers.get('location').slice(1);
-  const hdr = { 'x-sb-instance': other, 'content-type': 'application/json' };
+  const fetch = global.__realFetch; const other = app.inst.create({}).id; await app.inst.setPassword(other, 'other1');
+  const lr = await fetch(base + '/api/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ inst: other, password: 'other1' }) });
+  const hdr = { 'x-sb-instance': other, 'content-type': 'application/json', cookie: lr.headers.get('set-cookie').split(';')[0] };
   const ap = await (await fetch(`${base}/api/canvases/${S.cid}/approve`, { method: 'POST', headers: hdr, body: JSON.stringify({ rev: S.rev }) })).json();
   const o = ink(500, 500);
   const line = `x1+NEW:${o.x},${o.y},${o.r.w},${o.r.h},${global.SBCodec.encodeSource(o.r)}`;
