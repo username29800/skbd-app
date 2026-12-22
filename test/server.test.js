@@ -226,4 +226,28 @@ test('gas2 first run from another machine: the one-time code from the console se
   } finally { await app.close(); }
 });
 
+test('segment transforms make new sources; a compaction isolates their inputs and the GC after it removes them', async () => {
+  const { app, call } = await boot({ finalDelay: 20 });
+  try {
+    const h = await call('GET', '/api/hello'), cid = h.body.rootCanvas;
+    const inkL = (x, y, len) => { const s = R.strokeRaster([[[x, y], [x + len, y + 7]]], 3, 0, [0, 0, 0, 255]); return `${s.x},${s.y},${s.r.w},${s.r.h},${C.encodeSource(s.r)}`; };
+    const commit = async ops => { const rev = (await call('GET', `/api/canvases/${cid}`)).body.rev; const a = await call('POST', `/api/canvases/${cid}/approve`, { rev }); const r = await call('POST', `/api/canvases/${cid}/commit`, { approval: a.body.approval, ops }); assert.strictEqual(r.status, 200, JSON.stringify(r.body)); };
+    await commit(['a+NEW:' + inkL(10, 10, 20), 'b+NEW:' + inkL(40, 30, 21), 'c+NEW:' + inkL(100, 100, 22), 'e+NEW:' + inkL(60, 60, 23), 'f+NEW:' + inkL(62, 62, 24)]);
+    const c = app.store.canvases.get(cid), before = c.state(), inputs = ['a', 'b', 'c', 'e', 'f'].map(id => before.segs[id].src);
+    await commit(['k+CAP:c,a', 'a+MRG:b', 'c+RSZ:30,30', 'e+SUB:f']);
+    const st = c.state(), made = ['a', 'c', 'e', 'k'].map(id => st.segs[id].src);
+    assert.ok(made.every(id => /^d/.test(id)) && !st.segs.b && !st.segs.f, 'new sources; the argument segments left the state');
+    await app.store.deriver.idle();
+    const files = () => fs.readdirSync(path.join(app.store.dir, 'sources'));
+    assert.ok(made.every(id => files().includes(id) && !files().includes(id + '.recipe')), 'each stored as pixels of its own');
+    assert.ok(inputs.every(id => files().includes(id)), 'the inputs stay while the history reaches them');
+    const moves = []; for (let k = 0; k < 1100; k++) moves.push(`a+POS:${k % 9},${k % 4}`);
+    await commit(moves); // one compaction: the transforms fall outside the latest 32 changes
+    assert.strictEqual(c.compressCount, 1);
+    for (let k = 0; k < 50 && inputs.some(id => files().includes(id)); k++) await new Promise(r => setTimeout(r, 20));
+    assert.ok(inputs.every(id => !files().includes(id)), 'the isolated inputs went with the compaction');
+    assert.ok(made.every(id => files().includes(id) && app.store.sources.get(id)), 'the new sources stay and draw');
+  } finally { await app.close(); }
+});
+
 run(__filename);

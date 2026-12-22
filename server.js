@@ -54,7 +54,7 @@ function makeFeed(keep, wait) {
 function createApp(o) {
   o = o || {};
   const dataDir = path.resolve(o.dataDir || process.env.SB_DATA || path.join(__dirname, 'data'));
-  const store = new Store(dataDir);
+  const store = new Store(dataDir, { deriveSync: o.deriveSync });
   const inst = new Instances(store);
   const feed = makeFeed(512, o.pollWait || 25000);
   const queues = new Map();
@@ -67,7 +67,11 @@ function createApp(o) {
     store.saveCanvas(c);
     store.writeTemp(c, H.snapshot(c));
     feed.emit('final', { canvas: id, rev: c.rev });
+    // after a compaction: the source GC, once the canvas is on disk (the other canvases are written first too, so no
+    // file on disk ever names a source the GC removed)
+    if (gcAfterFinal.delete(id)) setImmediate(() => { try { finalizer.flushAll(); store.gc(); } catch (e) { /* the next compaction, or by hand */ } });
   });
+  const gcAfterFinal = new Set();
   const htmlFile = o.htmlFile || path.join(__dirname, 'public', 'index.html');
   const themesFile = store.p('themes.json');
 
@@ -163,7 +167,9 @@ function createApp(o) {
     const trial = H.Canvas.fromJSON(c.toJSON(), store.sources);
     const run = (cv, onStep) => actions.map(a => typeof a === 'string' ? cv.append(a, onStep) : (cv.setCursor(+a.cursor), null)).filter(Boolean);
     try { run(trial); } catch (e) { q.advance(); throw new HttpError(e.code === 'canvas-full' ? 409 : 400, e.message, e.code || 'invalid'); }
+    const compactions = c.compressCount;
     const lines = run(c, (n, cv, parts) => store.compactStep(n, cv, parts));
+    if (c.compressCount !== compactions) gcAfterFinal.add(c.id); // sources whose every reference the compaction dropped go
     c.rev++; c.status = H.STATUS.COMMITTED;
     q.advance(); // the next approval becomes current
     store.writeTemp(c, H.snapshot(c));
@@ -454,7 +460,7 @@ function createApp(o) {
 
   const server = http.createServer((req, res) => { handle(req, res); });
   server.on('close', () => { finalizer.flushAll(); feed.release(); });
-  return { server, store, inst, feed, queue, finalizer, setupCode, close: () => new Promise(r => { finalizer.flushAll(); feed.release(); server.close(() => r()); server.closeAllConnections && server.closeAllConnections(); }) };
+  return { server, store, inst, feed, queue, finalizer, setupCode, close: () => new Promise(r => { finalizer.flushAll(); store.deriver.close(); feed.release(); server.close(() => r()); server.closeAllConnections && server.closeAllConnections(); }) };
 }
 
 if (require.main === module) {

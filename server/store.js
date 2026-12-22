@@ -8,7 +8,8 @@
  *   data/canvases/<canvas>/g<gen>/history.jsonl  history buffer
  *   data/canvases/<canvas>/temp.json           the temp buffer: snapshot metadata of the committed state (segments, last
  *                                              op, status code) — written at every commit, before the final apply
- *   data/sources/<id>                          segment source buffer: source text (codec.js), or <id>.recipe (derived)
+ *   data/sources/<id>                          segment source buffer: source text (codec.js), or <id>.recipe (a transform's
+ *                                              result, MRG/SUB/RSZ/CAP, until its pixels are stored as <id>: server/derive.js)
  *   data/cred/ ...                             passwords and roles (instances.js)
  *   data/snippets/<store>/<name>.json          snippets ("_public": the public store, also the normal mode's store)
  *   data/vobj/<canvas>/<id>                    virtual segObj files (no versioning)
@@ -19,6 +20,7 @@
 const fs = require('fs');
 const path = require('path');
 const H = require('../shared/history.js');
+const { Deriver } = require('./derive.js');
 
 function atomicWrite(file, data) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -31,8 +33,10 @@ const writeJSON = (file, v) => atomicWrite(file, JSON.stringify(v, null, 1));
 const SAFE_ID = /^[A-Za-z0-9_.-]{1,80}$/;
 
 class Store {
-  constructor(dir) {
+  /** o.deriveSync: compute merges in this thread (tests) */
+  constructor(dir, o) {
     this.dir = dir;
+    this.deriver = new Deriver(this, { sync: o && o.deriveSync });
     for (const d of ['canvases', 'sources', 'cred', 'cred/role', 'cred/role/presets', 'snippets/_public', 'vobj']) fs.mkdirSync(path.join(dir, d), { recursive: true });
     const srcDir = path.join(dir, 'sources');
     this.sources = new H.Sources({
@@ -44,12 +48,14 @@ class Store {
         return r ? { recipe: r } : undefined;
       },
       onAdd: (id, text) => { const f = path.join(srcDir, id); if (!fs.existsSync(f)) atomicWrite(f, text); },
-      onRecipe: (id, r) => { const f = path.join(srcDir, id + '.recipe'); if (!fs.existsSync(f)) writeJSON(f, r); },
+      onRecipe: (id, r) => { const f = path.join(srcDir, id + '.recipe'); if (!fs.existsSync(f)) writeJSON(f, r); this.deriver.enqueue(id); },
+      stored: id => SAFE_ID.test(id) && fs.existsSync(path.join(srcDir, id)),
     });
     this.canvases = new Map();
     for (const id of fs.readdirSync(path.join(dir, 'canvases'))) {
       try { const c = this.loadCanvas(id); if (c) this.canvases.set(id, c); } catch (e) { console.error('canvas ' + id + ' not loaded:', e.message); }
     }
+    this.deriver.startup(); // transforms from before were only recipes: store their pixels once
   }
   p(...parts) { return path.join(this.dir, ...parts); }
   loadCanvas(id) {
