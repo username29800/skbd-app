@@ -18,8 +18,9 @@ test('an item is one vector and its own net; an access reads and writes it in on
 
 test('the interpreter: input stage, net, output stage; its output changes it, a zero command leaves it as it was', () => {
   const p = new P.Pirlma(5), I = p.interp;
-  const o = I.interpret(p.items[0].v, new Float32Array(P.D));
+  const o = I.interpret(p.items[0].v, new Float32Array(P.D), new Float32Array(p.G));
   assert.strictEqual(o.logits.length, P.CHARS.length); assert.strictEqual(o.cmd.length, P.T); assert.strictEqual(o.addr.length, P.D);
+  assert.strictEqual(o.query.length, P.D); assert.ok(typeof o.end === 'number');
   const core = Array.from(I.core.W[0]), params = Object.assign({}, I.params);
   I.avg.cmd = [0, 0, 0, 0]; I.params = { temperature: 1, tempo: 1, rate: 0.2 };
   I.transition([0, 0, 0, 0]);
@@ -52,11 +53,57 @@ test('input enters as environment and is used up a character a step; a saved sta
   assert.strictEqual(p.status(0).inbox, 2);
   p.step(); assert.strictEqual(p.status(0).inbox, 1);
   for (let i = 0; i < 500; i++) p.step();
-  const q = P.Pirlma.from(JSON.parse(JSON.stringify(p)));
-  for (let i = 0; i < 200; i++) { p.step(); q.step(); }
-  assert.strictEqual(q.status(0).text, p.status(0).text); assert.strictEqual(q.tick, p.tick);
-  assert.deepStrictEqual(q.items.map(i => Array.from(i.v)), p.items.map(i => Array.from(i.v)));
+  for (const unit of P.UNITS) {
+    const a = new P.Pirlma(13); a.setUnit(unit); a.input('하늘은 파랗다. 바다는 넓다. '); for (let i = 0; i < 150; i++) a.step(); a.input('다시 하늘. ');
+    const b = P.Pirlma.from(JSON.parse(JSON.stringify(a)));
+    for (let i = 0; i < 200; i++) { a.step(); b.step(); }
+    assert.strictEqual(b.status(0).text, a.status(0).text, unit); assert.strictEqual(b.tick, a.tick);
+    assert.deepStrictEqual(b.items.map(i => Array.from(i.v)), a.items.map(i => Array.from(i.v)));
+  }
   const s = p.status(p.seq - 3); assert.strictEqual(Array.from(s.text).length, 3, 'status(since) gives what came after it');
+});
+
+test('loop units: input taken a unit at a time as one vector of the set size, words out, the heavy part once a unit', () => {
+  const p = new P.Pirlma(21);
+  p.setUnit('word'); p.input('하늘은 파랗다. 바다는');
+  assert.strictEqual(p.take(), '하늘은 '); assert.strictEqual(p.take(), '파랗다.'); assert.strictEqual(p.take(), ' 바다는', 'what is left at the end is a unit too');
+  p.setUnit('sentence'); p.input('하늘은 파랗다. 바다는 넓다!');
+  assert.strictEqual(p.take(), '하늘은 파랗다.'); assert.strictEqual(p.take(), ' 바다는 넓다!');
+  // the unit's vector: one vector of the input size, the word order counts
+  const v1 = P.unitVec('하늘은 파랗다', 'sentence', 40), v2 = P.unitVec('파랗다 하늘은', 'sentence', 40);
+  assert.strictEqual(v1.length, 40); assert.ok(v1.some((x, i) => Math.abs(x - v2[i]) > 1e-6));
+  // words out: only words it has taken in; the item access happens once a unit (not every step)
+  const w = new P.Pirlma(5); w.setUnit('word');
+  for (let k = 0; k < 20; k++) w.input('하늘은 파랗다 바다는 넓다 ');
+  let accesses = 0; const count = () => w.items.reduce((n, it) => n + it.n, 0);
+  for (let i = 0; i < 400; i++) { const before = count(); w.step(); accesses += count() - before; }
+  const said = w.status(0).text.split(/\s+/).filter(Boolean);
+  assert.ok(said.length > 10, 'it talks in words');
+  assert.ok(said.every(x => ['하늘은', '파랗다', '바다는', '넓다'].includes(x) || x.length === 1), 'from its vocabulary: ' + said.slice(0, 12).join(' '));
+  assert.ok(accesses < 400, 'fewer accesses than steps: ' + accesses);
+  // the input size is set: the input stage takes the new size
+  w.setInputSize(64); assert.strictEqual(w.interp.inStage.sizes[0], P.D * 2 + 64 + P.H);
+  for (let i = 0; i < 20; i++) w.step();
+  assert.throws(() => w.setInputSize(4)); assert.throws(() => w.setUnit('page'));
+});
+
+test('learning: (1) it learns to predict what comes in next, (2) a like or dislike moves what it put out lately', () => {
+  const p = new P.Pirlma(31);
+  const chance = () => { // how likely the next character of a fixed text is, by its current output stage
+    const I = p.interp, text = Array.from('가나다라'); let sum = 0;
+    for (let k = 0; k < text.length; k++) { I.interpret(p.items[0].v, new Float32Array(P.D), P.embedN('c:' + text[k], p.G)); const pr = Array.from(I.outStage.acts[I.outStage.acts.length - 1].subarray(0, P.CHARS.length)); const i = P.CHARS.indexOf(text[(k + 1) % 4]); sum += pr[i] - Math.max(...pr.filter((_, j) => j !== i)); }
+    return sum;
+  };
+  const before = chance();
+  for (let k = 0; k < 300; k++) { p.input('가나다라'); for (let i = 0; i < 4; i++) p.step(); }
+  assert.ok(p.status(0).learnt > 1000, 'it learnt from what came in');
+  assert.ok(chance() > before, `the next character got likelier (${before.toFixed(2)} -> ${chance().toFixed(2)})`);
+  // reward: the outputs it remembers move; a dislike moves them the other way
+  const q = new P.Pirlma(32); for (let i = 0; i < 300; i++) q.step();
+  const w0 = Array.from(q.interp.outStage.W[1]);
+  assert.ok(q.reward(1) > 0, 'there was something to reward');
+  const w1 = Array.from(q.interp.outStage.W[1]); assert.ok(w1.some((x, i) => x !== w0[i]));
+  q.reward(-1); assert.strictEqual(q.status(0).lastReward.value, -1);
 });
 
 async function boot() {
@@ -101,6 +148,18 @@ test('the server: an extension module that runs on its own, reachable by signed-
     // on again: it goes on from where it stopped
     s = await call('POST', '/api/pirlma/enable', { on: true });
     assert.ok(s.body.enabled && s.body.tick >= t1);
+    // like / dislike from any instance; the loop unit, the input size and the reset are the root's
+    assert.strictEqual((await call('POST', '/api/pirlma/feedback', { value: 1 }, kid)).status, 200);
+    assert.strictEqual((await call('POST', '/api/pirlma/feedback', { value: 3 })).status, 400);
+    assert.strictEqual((await call('POST', '/api/pirlma/settings', { unit: 'word' }, kid)).status, 403);
+    s = await call('POST', '/api/pirlma/settings', { unit: 'sentence', inputSize: 48 });
+    assert.strictEqual(s.status, 200); assert.strictEqual(s.body.unit, 'sentence'); assert.strictEqual(s.body.inputSize, 48);
+    assert.strictEqual((await call('POST', '/api/pirlma/settings', { inputSize: 1000 })).status, 400);
+    assert.strictEqual((await call('POST', '/api/pirlma/reset', {}, kid)).status, 403);
+    await new Promise(r => setTimeout(r, 300));
+    s = await call('POST', '/api/pirlma/reset', {});
+    assert.strictEqual(s.status, 200); assert.ok(s.body.tick === 0 && s.body.unit === 'char' && s.body.vocab === 0, 'a new machine');
+    assert.strictEqual(JSON.parse(fs.readFileSync(path.join(dir, 'data', 'pirlma', 'state.json'), 'utf8')).tick, 0, 'saved at once');
   } finally { await app.close(); }
 });
 
