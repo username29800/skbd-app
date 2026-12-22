@@ -5,6 +5,15 @@ const fs = require('fs'), os = require('os'), path = require('path');
 const P = require('../shared/pirlma.js');
 const { createApp } = require('../server.js');
 
+test('load(): a state from a file is checked before it is used', () => {
+  const p = new P.Pirlma(2); for (let i = 0; i < 50; i++) p.step();
+  const o = JSON.parse(JSON.stringify(p)), q = P.load(o);
+  q.step(); p.step(); assert.strictEqual(q.status(0).text, p.status(0).text);
+  assert.throws(() => P.load({}), /not a pirlma state/);
+  const bad = JSON.parse(JSON.stringify(p)); bad.G = 999; assert.throws(() => P.load(bad));
+  const short = JSON.parse(JSON.stringify(p)); short.items[0].v = [1, 2]; assert.throws(() => P.load(short), /bad items/);
+});
+
 test('a new pirlma loops by words', () => {
   assert.strictEqual(new P.Pirlma(1).status(0).unit, 'word'); assert.strictEqual(P.UNIT_DEFAULT, 'word');
 });
@@ -164,6 +173,19 @@ test('the server: an extension module that runs on its own, reachable by signed-
     s = await call('POST', '/api/pirlma/reset', {});
     assert.strictEqual(s.status, 200); assert.ok(s.body.tick === 0 && s.body.unit === 'word' && s.body.vocab === 0, 'a new machine');
     assert.strictEqual(JSON.parse(fs.readFileSync(path.join(dir, 'data', 'pirlma', 'state.json'), 'utf8')).tick, 0, 'saved at once');
+    // export / import as JSON: the root's; an import is checked before it replaces the state
+    for (let i = 0; i < 3; i++) await call('POST', '/api/pirlma/input', { text: '하늘은 파랗다 ' });
+    await new Promise(r => setTimeout(r, 600));
+    assert.strictEqual((await call('GET', '/api/pirlma/export', undefined, kid)).status, 403);
+    const ex = await call('GET', '/api/pirlma/export');
+    assert.strictEqual(ex.status, 200); assert.strictEqual(ex.body.format, 'pirlma'); assert.ok(ex.body.tick > 0 && ex.body.items.length >= 8);
+    assert.strictEqual((await call('POST', '/api/pirlma/import', ex.body, kid)).status, 403);
+    assert.strictEqual((await call('POST', '/api/pirlma/import', { hello: 1 })).status, 400, 'not a pirlma state');
+    const broken = JSON.parse(JSON.stringify(ex.body)); broken.interp.core.W[0] = broken.interp.core.W[0].slice(5);
+    assert.strictEqual((await call('POST', '/api/pirlma/import', broken)).status, 400, 'bad weights');
+    await call('POST', '/api/pirlma/reset', {});
+    s = await call('POST', '/api/pirlma/import', ex.body);
+    assert.strictEqual(s.status, 200); assert.ok(s.body.tick >= ex.body.tick, 'it goes on from the imported state'); assert.strictEqual(s.body.vocab, ex.body.vocab.length);
   } finally { await app.close(); }
 });
 

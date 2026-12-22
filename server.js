@@ -353,6 +353,19 @@ function createApp(o) {
       pirlma.reset();
       return send(res, 200, pirlma.status(0));
     }
+    // its data as a file: the root's, like the reset (an export holds what everyone typed; an import replaces it all)
+    if (route('GET', ['pirlma', 'export'])) {
+      if (who !== ROOT) err(403, 'only the root exports pirlma', 'root-only');
+      if (!pirlma.enabled) err(403, 'turn pirlma on to export it', 'pirlma-off');
+      return send(res, 200, Object.assign({ format: 'pirlma', exportedAt: new Date().toISOString() }, pirlma.exportState()));
+    }
+    if (route('POST', ['pirlma', 'import'])) {
+      if (who !== ROOT) err(403, 'only the root imports pirlma', 'root-only');
+      if (!pirlma.enabled) err(403, 'turn pirlma on to import it', 'pirlma-off');
+      const b = await json(req, 64 * 1024 * 1024);
+      try { pirlma.importState(b); } catch (e) { err(400, 'not a usable pirlma file: ' + e.message, 'pirlma-file'); }
+      return send(res, 200, pirlma.status(0));
+    }
     if (route('POST', ['pirlma', 'enable'])) {
       if (who !== ROOT) err(403, 'only the root turns pirlma on or off', 'root-only');
       const b = await json(req, SMALL_BODY); inst.settings.pirlma = !!b.on; inst.saveSettings(); pirlma.setEnabled(!!b.on);

@@ -356,5 +356,20 @@
       return p;
     }
   }
-  return { Pirlma, Net, Item, Interpreter, embed, embedN, unitVec, wordsOf, CHARS, D, H, T, MAX_ITEMS, UNITS, UNIT_DEFAULT, G_MIN, G_MAX, G_DEFAULT, VOCAB_MAX };
+  /** a state from a file (JSON) -> a pirlma, or an Error: the shapes are checked and a copy is run a few steps first */
+  function load(o) {
+    if (!o || typeof o !== 'object' || !o.interp || !Array.isArray(o.items) || !o.items.length) throw new Error('not a pirlma state');
+    const p = Pirlma.from(o);
+    const I = p.interp, g = p.G, last = n => n.sizes[n.sizes.length - 1];
+    const okNet = n => n.W.length === n.sizes.length - 1 && n.W.every((w, l) => w.length === n.sizes[l + 1] * (n.sizes[l] + 1) && w.every(Number.isFinite));
+    if (!UNITS.includes(p.unit) || !(g >= G_MIN && g <= G_MAX)) throw new Error('bad unit or input size');
+    if (I.inStage.sizes[0] !== 2 * D + g + H || last(I.inStage) !== D || I.core.sizes[0] !== D + H || last(I.core) !== H || I.outStage.sizes[0] !== H || last(I.outStage) !== O_SIZE || last(I.ext.color) !== 3) throw new Error('bad interpreter shape');
+    if (![I.inStage, I.core, I.outStage, I.ext.color].every(okNet)) throw new Error('bad interpreter weights');
+    if (p.items.length > MAX_ITEMS || !p.items.every(it => it.v.length === D && it.net.sizes[0] === H + D && last(it.net) === D && okNet(it.net))) throw new Error('bad items');
+    if (p.cursor >= p.items.length) p.cursor = 0;
+    const trial = Pirlma.from(JSON.parse(JSON.stringify(p)));
+    for (let i = 0; i < 5; i++) trial.step();
+    return p;
+  }
+  return { Pirlma, load, Net, Item, Interpreter, embed, embedN, unitVec, wordsOf, CHARS, D, H, T, MAX_ITEMS, UNITS, UNIT_DEFAULT, G_MIN, G_MAX, G_DEFAULT, VOCAB_MAX };
 });
