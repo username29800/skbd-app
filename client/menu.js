@@ -46,13 +46,17 @@
         sub('m-brush', _t('브러시 설정'), '◎', [
           radius('b-out', _t('펜 외부 반지름'), 'brush', 'rOut'), radius('b-in', _t('펜 내부 반지름'), 'brush', 'rIn'),
           textp('b-color', _t('펜 색'), '🎨', () => st().brush.color, v => { st().brush.color = v; }, { color: true }),
+          act('b-colorSel', _t('펜 색 선택기'), '🎛', () => F().acosmosu(['color'], { title: _t('펜 색'), get: () => st().brush.color, set: v => { st().brush.color = v; } })),
           radius('e-out', _t('지우개 외부 반지름'), 'eraser', 'rOut'), radius('e-in', _t('지우개 내부 반지름'), 'eraser', 'rIn'),
           radius('m-er', _t('modify 지울 반지름'), 'modify', 'rErase'), radius('m-dr', _t('modify 그릴 반지름'), 'modify', 'rDraw'),
         ]),
         sub('m-advas', _t('advas 브러시'), '🖌', () => advas() ? [
           tool('brush', _t('advas 브러시'), '🖌'),
+          act('a-acosmosu', _t('통합 선택기 (acosmosu)'), '🎛', () => F().acosmosu(), { desc: _t('브러시 종류, 반지름, 색, scratch 색 조합을 한 곳에서 고릅니다') }),
           choice('a-kind', _t('브러시 종류'), '◐', () => st().advas.kind, v => { st().advas.kind = v; }, () => ['flat', 'scratch', 'soft', 'soft-pastel', 'soft-alpha', 'scribe'].map(k => [k, k])),
+          act('a-kindWheel', _t('브러시 종류 휠'), '◑', () => F().acosmosu(['kind'])),
           sub('m-arad', _t('브러시 반지름'), '◎', [
+            act('a-rsel', _t('반지름 선택기'), '🎛', () => F().acosmosu(['radius'])),
             choice('a-preset', _t('프리셋'), '①', () => st().advas.r, v => { st().advas.r = v; }, () => [1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64].map(n => [n, String(n)])),
             num('a-r', _t('직접 입력 (0.01 단위)'), '±', () => st().advas.r, v => { st().advas.r = Math.round(v * 100) / 100; }, { step: 0.01, min: 0.01, max: 500, steps: [0.01, 0.1, 1, 10] }),
             act('a-tap', _t('점을 찍어 설정'), '•', () => F().radiusPanel('tap')), act('a-circle', _t('원을 그려 설정'), '◯', () => F().radiusPanel('circle')),
@@ -60,7 +64,10 @@
             choice('a-pick', _t('원 인식값'), '≈', () => st().advas.pick, v => { st().advas.pick = v; }, () => [['min', _t('최솟값')], ['median', _t('중간값')], ['max', _t('최댓값')]]),
           ]),
           textp('a-color', _t('색 (html 색상)'), '🎨', () => st().advas.color, v => { st().advas.color = v; }, { color: true }),
+          act('a-colorSel', _t('색 선택기'), '🎛', () => F().acosmosu(['color'])),
           textp('a-colors', _t('scratch 색 목록'), '🌈', () => st().advas.colors, v => { st().advas.colors = v; }),
+          act('a-scratchSel', _t('scratch 색 조합 선택기'), '🎛', () => F().acosmosu(['scratch'])),
+          act('a-colorScratch', _t('색과 scratch 조합 함께'), '🎛', () => F().acosmosu(['color', 'scratch'])),
           num('a-slope', _t('그라데이션 기울기'), '⟋', () => st().advas.slope, v => { st().advas.slope = v; }, { step: 0.1, min: 0.05, max: 20 }),
           bool('a-shuffle', _t('색 순서 셔플'), '🔀', () => st().advas.shuffle, v => { st().advas.shuffle = v; }),
           num('a-sgrow', _t('scribe 굵어지는 속도'), '↗', () => st().advas.scribeGrow == null ? 1 : st().advas.scribeGrow, v => { st().advas.scribeGrow = v; }, { step: 0.1, min: 0.1, max: 20 }),
@@ -82,6 +89,7 @@
         tool('text', 'text', 'T'),
         num('textSize', _t('글자 크기'), 'Aa', () => st().text.size, v => { st().text.size = v; }, { step: 2, min: 6, max: 400 }),
         textp('textColor', _t('글자 색'), '🎨', () => st().text.color, v => { st().text.color = v; }, { color: true }),
+        act('textColorSel', _t('글자 색 선택기'), '🎛', () => F().acosmosu(['color'], { title: _t('글자 색'), get: () => st().text.color, set: v => { st().text.color = v; } })),
       ]),
       sub('m-cs', _t('캔버스 / 세그먼트'), '▦', [
         sub('m-canvas', _t('캔버스'), '▭', () => [

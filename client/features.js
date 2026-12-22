@@ -541,42 +541,7 @@
     }, true]]);
   };
 
-  /* ---------------- advas: radius by a tapped point or a drawn circle ---------------- */
-  F.radiusPanel = function (mode) {
-    const size = 280, c = h('canvas', { width: size, height: size, style: 'width:280px;height:280px;background:var(--panel2);border-radius:10px;touch-action:none' });
-    const g = c.getContext('2d'), cx = size / 2, cy = size / 2, info = h('div', null, mode === 'tap' ? _t('가운데 점에서 떨어진 곳을 찍으면 그 거리가 반지름이 됩니다') : _t('가운데 점을 중심으로 원을 그리세요. 이미 그린 선에 닿으면 끝납니다'));
-    const fn = (() => { try { return Calc.compile(String(st().advas.rFn || 'r').replace(/\br\b/g, 'x')); } catch (e) { return x => x; } })();
-    const base = () => { g.clearRect(0, 0, size, size); g.fillStyle = '#e03131'; g.beginPath(); g.arc(cx, cy, 3, 0, Math.PI * 2); g.fill(); };
-    base();
-    const setR = d => { let r; try { r = fn(d); } catch (e) { r = d; } if (!isFinite(r) || r <= 0) { info.textContent = _t('함수 결과가 양수가 아닙니다'); return; } st().advas.r = Math.round(r * 100) / 100; App.save(); info.textContent = _t('인식 {0} → 반지름 {1}', Calc.fmt(d), st().advas.r); };
-    const pos = e => { const r = c.getBoundingClientRect(); return [(e.clientX - r.left) * size / r.width, (e.clientY - r.top) * size / r.height]; };
-    let pts = null, done = false;
-    c.addEventListener('pointerdown', e => { c.setPointerCapture(e.pointerId); const p = pos(e); if (mode === 'tap') { base(); g.strokeStyle = '#1971c2'; g.beginPath(); g.arc(cx, cy, Math.hypot(p[0] - cx, p[1] - cy), 0, Math.PI * 2); g.stroke(); setR(Math.hypot(p[0] - cx, p[1] - cy)); } else { pts = [p]; done = false; base(); } });
-    const GAP = 18, NEAR = 5;
-    c.addEventListener('pointermove', e => {
-      if (mode !== 'circle' || !pts || done) return;
-      const p = pos(e);
-      // the stroke is laid only behind the pen, at least GAP away from it; touching a laid part ends the input (checked first)
-      let along = 0, k = pts.length - 1;
-      while (k > 0 && along < GAP) { along += Math.hypot(pts[k][0] - pts[k - 1][0], pts[k][1] - pts[k - 1][1]); k--; }
-      for (let i = 1; i <= k; i++) {
-        const a = pts[i - 1], b = pts[i], dx = b[0] - a[0], dy = b[1] - a[1], L = dx * dx + dy * dy, t = L ? Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / L)) : 0;
-        if (Math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy) < NEAR) { done = true; finishCircle(); return; }
-      }
-      pts.push(p);
-      base(); g.strokeStyle = '#1971c2'; g.lineWidth = 2; g.beginPath();
-      for (let i = 0; i <= k; i++) i ? g.lineTo(pts[i][0], pts[i][1]) : g.moveTo(pts[i][0], pts[i][1]);
-      g.stroke();
-    });
-    c.addEventListener('pointerup', () => { if (mode === 'circle' && pts && !done) { done = true; finishCircle(); } });
-    function finishCircle() {
-      const ds = pts.map(p => Math.hypot(p[0] - cx, p[1] - cy)).sort((a, b) => a - b);
-      if (ds.length < 3) return;
-      const v = st().advas.pick === 'min' ? ds[0] : st().advas.pick === 'max' ? ds[ds.length - 1] : ds[Math.floor(ds.length / 2)];
-      setR(v);
-    }
-    D.openDialog(mode === 'tap' ? _t('점을 찍어 반지름 설정') : _t('원을 그려 반지름 설정'), h('div', { style: 'display:flex;flex-direction:column;align-items:center;gap:8px' }, c, info, h('div', { style: 'font-size:12px;color:var(--muted)' }, 'f(r) = ' + st().advas.rFn)));
-  };
+  /* advas: the radius by a tapped point or a drawn circle is part of acosmosu (client/acosmosu.js), F.radiusPanel */
 
   /* ---------------- segObj ---------------- */
   const SEGOBJ_TYPES = /^(image\/(jpeg|png|bmp|gif|webp)|audio\/(mpeg|wav|x-wav|opus|ogg|x-ms-wma|midi|mid|aac|mp4|x-m4a)|video\/(mp4|quicktime|x-matroska|x-msvideo|webm)|text\/(plain|markdown|xml|html|javascript)|application\/(xml|pdf|json|x-sboard-plc))$/;

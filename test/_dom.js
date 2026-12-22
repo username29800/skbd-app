@@ -42,7 +42,7 @@ function setup(base) {
     return r;
   };
   const root = path.join(__dirname, '..');
-  for (const f of ['shared/codec.js', 'shared/raster.js', 'shared/history.js', 'shared/names.js', 'shared/shapes.js', 'shared/calc.js', 'client/base.js', 'client/render.js', 'client/app.js', 'client/tools.js', 'client/features.js'])
+  for (const f of ['shared/codec.js', 'shared/raster.js', 'shared/history.js', 'shared/names.js', 'shared/shapes.js', 'shared/calc.js', 'client/base.js', 'client/render.js', 'client/app.js', 'client/tools.js', 'client/features.js', 'client/acosmosu.js'])
     vm.runInThisContext(fs.readFileSync(path.join(root, f), 'utf8'), { filename: f });
   return g.SB;
 }
