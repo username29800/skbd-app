@@ -3925,6 +3925,7 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
         sub('m-admin', _t('루트 관리'), '👑', () => F().adminMenu(), { when: isRoot }),
         sub('m-sec', _t('보안'), '🛡', () => F().securityMenu(), { when: isRoot }),
         sub('m-session', 'skbd-session', '🏛', () => F().sessionMenu(), { when: () => isRoot() || session() }),
+        sub('m-pirlma', 'pirlma', '∞', () => F().pirlmaMenu(), { when: () => isRoot() || F().pirlmaOn(), desc: _t('확장 모듈: 실험용 자체 인공지능') }),
         act('logout', _t('로그아웃'), '⎋', () => F().logout()),
       ]),
       act('undo', _t('실행 취소'), '↶', () => App.undo()), act('redo', _t('다시 실행'), '↷', () => App.redo()),
@@ -5342,6 +5343,55 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
         tile('tm:' + x.id, instLabel(x), '⏻', 'change', async () => { await Net.post(`/instances/${x.id}/term`, { force: true }); SS.insts = null; toast(_t('{0} 종료함', x.id)); }, { value: () => x.id, desc: _t('{0}({1})을(를) 종료합니다', x.name, x.id) })), { when: () => App.can('sys/destructive') }),
     );
     return items.filter(x => !x.when || x.when());
+  };
+
+  /* ---------------- pirlma (extension module) ----------------
+     The machine runs on the server, on its own and without stopping (it asks nothing and answers nothing); this is its
+     output device (I3): the text stream, the extension output (a colour, I4) and a field to type into one of its input
+     channels. The root instance turns the module on and off for everyone. */
+  F.pirlmaOn = () => !!(S.info && S.info.pirlma);
+  F.setPirlma = async function (on) {
+    const r = await Net.post('/pirlma/enable', { on: !!on });
+    S.info.pirlma = !!r.enabled; SB.UI.refresh();
+    toast(r.enabled ? _t('pirlma를 켰습니다. 서버에서 계속 작동합니다') : _t('pirlma를 껐습니다. 상태는 저장되어 다시 켜면 이어서 작동합니다'));
+  };
+  F.pirlmaMenu = function () {
+    const items = [];
+    if (F.pirlmaOn()) items.push(tile('pirlmaOpen', _t('pirlma 콘솔 열기'), '∞', 'action', () => F.pirlmaConsole(), { desc: _t('출력 흐름을 보고 입력 채널에 글을 넣습니다') }));
+    else items.push(tile('pirlmaOff', _t('pirlma가 꺼져 있습니다'), 'ⓘ', 'action', () => toast(_t('루트 인스턴스가 켤 수 있습니다')), { wide: true }));
+    if (SB.Net.inst === 'root') items.push({ id: 'pirlmaEnable', label: _t('pirlma 확장 모듈 사용'), icon: '⏻', kind: 'param', param: { type: 'bool', get: F.pirlmaOn, set: v => F.setPirlma(v).catch(e => toast(e.message)) }, value: () => (F.pirlmaOn() ? _t('켬') : _t('끔')) });
+    return items;
+  };
+  F.pirlmaConsole = function () {
+    const out = h('pre', { style: 'font:14px ui-monospace,monospace;white-space:pre-wrap;word-break:break-all;min-height:8em;max-height:40vh;overflow:auto;margin:0;padding:8px;border-radius:8px;background:var(--bg)' });
+    const swatch = h('span', { style: 'display:inline-block;width:18px;height:18px;border-radius:50%;vertical-align:middle;border:1px solid var(--line)', title: _t('확장 출력기: 색') });
+    const stat = h('span', { style: 'font-size:12px;color:var(--muted)' });
+    const input = h('input', { style: 'flex:1', placeholder: _t('입력 채널에 넣을 글') });
+    const send = async () => {
+      const t = input.value; if (!t) return;
+      try { await Net.post('/pirlma/input', { text: t }); input.value = ''; } catch (e) { toast(e.message); }
+    };
+    input.addEventListener('keydown', e => { if (e.key === 'Enter') send(); });
+    const body = h('div', { style: 'display:flex;flex-direction:column;gap:8px' },
+      h('div', { style: 'font-size:12px;color:var(--muted)' }, _t('pirlma는 묻고 답하지 않습니다. 넣은 글은 환경의 일부로 들어가고, 출력은 계속 흘러갑니다.')),
+      h('div', { class: 'row' }, swatch, stat), out,
+      h('div', { class: 'row' }, input, h('button', { class: 'primary', onclick: send }, _t('넣기'))));
+    let since = 0, first = true;
+    const poll = async () => {
+      if (!body.isConnected && !first) return; // the console was closed
+      first = false;
+      try {
+        const r = await Net.get('/pirlma?since=' + since);
+        if (!r.enabled) { stat.textContent = _t('꺼져 있음'); return; }
+        if (r.text) { out.textContent += r.text; if (out.textContent.length > 20000) out.textContent = out.textContent.slice(-20000); out.scrollTop = out.scrollHeight; }
+        since = r.seq;
+        swatch.style.background = `rgb(${r.color.join(',')})`;
+        stat.textContent = _t('{0}단계 · 항목 {1}/{2} · 온도 {3} · 템포 {4} · 대기 입력 {5}', r.tick, r.items, r.maxItems, r.params.temperature.toFixed(2), r.params.tempo.toFixed(2), r.inbox);
+      } catch (e) { stat.textContent = e.message; }
+      setTimeout(poll, 1000);
+    };
+    D.openDialog('pirlma', body, [[_t('닫기'), null]]);
+    poll();
   };
 })(typeof self !== 'undefined' ? self : this);
 

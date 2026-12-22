@@ -185,6 +185,7 @@
         sub('m-admin', _t('루트 관리'), '👑', () => F().adminMenu(), { when: isRoot }),
         sub('m-sec', _t('보안'), '🛡', () => F().securityMenu(), { when: isRoot }),
         sub('m-session', 'skbd-session', '🏛', () => F().sessionMenu(), { when: () => isRoot() || session() }),
+        sub('m-pirlma', 'pirlma', '∞', () => F().pirlmaMenu(), { when: () => isRoot() || F().pirlmaOn(), desc: _t('확장 모듈: 실험용 자체 인공지능') }),
         act('logout', _t('로그아웃'), '⎋', () => F().logout()),
       ]),
       act('undo', _t('실행 취소'), '↶', () => App.undo()), act('redo', _t('다시 실행'), '↷', () => App.redo()),

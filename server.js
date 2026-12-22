@@ -67,6 +67,8 @@ function createApp(o) {
   const store = new Store(dataDir, { deriveSync: o.deriveSync });
   const inst = new Instances(store, { sessionMs: o.sessionMs });
   if (!inst.rootReady() && o.rootPassword) { const h = require('./server/instances.js').hashPassword(o.rootPassword); inst.setPasswordHash(ROOT, h.salt, h.hash); }
+  // pirlma: the experimental extension module, on unless the root instance turned it off (o.pirlma: false keeps it off)
+  const pirlma = new (require('./server/pirlma.js').PirlmaHost)(path.join(dataDir, 'pirlma'), o.pirlma !== false && inst.settings.pirlma !== false);
   // who is connecting (allowed proxies: the environment's and the root's own list) and the IP drop list
   const envProxies = (o.trustedProxies || []).map(String).filter(Boolean);
   const security = new Security(store.p('security'), { proxies: () => envProxies.concat(inst.settings.trustedProxies || []), now: o.now });
@@ -195,6 +197,7 @@ function createApp(o) {
     store.writeTemp(c, H.snapshot(c));
     finalizer.touch(c.id);
     feed.emit('commit', { canvas: c.id, rev: c.rev, by: who });
+    pirlma.sense('commit', Math.min(3, (ops || []).length / 10 + 0.3)); // part of pirlma's environment
     if (inst.settings.autoFlip && c.id === inst.settings.rootCanvas) feed.emit('flip', { canvas: c.id, rev: c.rev, auto: true });
     if (c.segObj) { const t = lastGC.get(c.id) || 0; if (Date.now() - t > 800) { lastGC.set(c.id, Date.now()); setTimeout(() => { try { store.gc(); } catch (e) { /* next time */ } }, 0).unref(); } }
     return { rev: c.rev, cursor: c.cursor, length: c.length, compressCount: c.compressCount, lines };
@@ -246,12 +249,13 @@ function createApp(o) {
       const authed = inst.authed(id, cookies(req)['sb_' + id]);
       inst.gate.touch(id, clientOf(req)); // gas2's login windows count from here
       if (!authed) return send(res, 200, base);
-      return send(res, 200, Object.assign(base, { authed, instance: inst.public(id), autoFlip: inst.settings.autoFlip, rootCanvas: inst.settings.rootCanvas, canvases: Array.from(store.canvases.values()).filter(c => inst.can(id, 'sync/read', c.id)).map(canvasInfo), caps: CAPS, variants: VARIANTS }));
+      return send(res, 200, Object.assign(base, { authed, instance: inst.public(id), autoFlip: inst.settings.autoFlip, rootCanvas: inst.settings.rootCanvas, canvases: Array.from(store.canvases.values()).filter(c => inst.can(id, 'sync/read', c.id)).map(canvasInfo), caps: CAPS, variants: VARIANTS, pirlma: pirlma.enabled }));
     }
     if (!inst.rootReady()) err(403, 'the root password is set on the server console first', 'root-setup');
     if (route('POST', ['login'])) {
       const b = await json(req, SMALL_BODY), id = String(b.inst || ROOT);
       const token = await checked(id, b.password, req);
+      pirlma.sense('login');
       return send(res, 200, { ok: true }, { 'Set-Cookie': cookieFor(id, token) });
     }
     // gas2 on an instance without a password: the root session sets it, and the instance is signed in with it
@@ -322,6 +326,19 @@ function createApp(o) {
       else if (b.action === 'removeProxy') { inst.settings.trustedProxies = (inst.settings.trustedProxies || []).filter(x => x !== ip); inst.saveSettings(); }
       else err(400, 'action: unban | ban | addProxy | removeProxy');
       return send(res, 200, { drop: security.list(), proxies: { env: envProxies, settings: inst.settings.trustedProxies || [] }, you: clientOf(req) });
+    }
+    // pirlma (extension module): every signed-in instance reads it and types to it; the root turns it on and off
+    if (route('GET', ['pirlma'])) return send(res, 200, pirlma.status(+q.since || 0));
+    if (route('POST', ['pirlma', 'input'])) {
+      if (!pirlma.enabled) err(403, 'pirlma is turned off', 'pirlma-off');
+      const b = await json(req, SMALL_BODY); pirlma.input(String(b.text || '').slice(0, 500));
+      return send(res, 200, { ok: true });
+    }
+    if (route('POST', ['pirlma', 'enable'])) {
+      if (who !== ROOT) err(403, 'only the root turns pirlma on or off', 'root-only');
+      const b = await json(req, SMALL_BODY); inst.settings.pirlma = !!b.on; inst.saveSettings(); pirlma.setEnabled(!!b.on);
+      feed.emit('settings', {});
+      return send(res, 200, pirlma.status(0));
     }
     if (route('POST', ['session'])) { if (who !== ROOT) err(403, 'only the root switches session mode'); const b = await json(req); inst.setSession(b.on); feed.emit('settings', {}); return send(res, 200, { session: inst.settings.session }); }
     if (route('GET', ['roles'])) return send(res, 200, { tags: inst.presets(), caps: CAPS });
@@ -504,8 +521,8 @@ function createApp(o) {
   }
 
   const server = o.tls ? https.createServer({ key: o.tls.key, cert: o.tls.cert }, (req, res) => { handle(req, res); }) : http.createServer((req, res) => { handle(req, res); });
-  server.on('close', () => { finalizer.flushAll(); feed.release(); });
-  return { server, store, inst, feed, queue, finalizer, security, close: () => new Promise(r => { finalizer.flushAll(); store.deriver.close(); feed.release(); server.close(() => r()); server.closeAllConnections && server.closeAllConnections(); }) };
+  server.on('close', () => { finalizer.flushAll(); feed.release(); pirlma.close(); });
+  return { server, store, inst, feed, queue, finalizer, security, pirlma, close: () => new Promise(r => { finalizer.flushAll(); store.deriver.close(); feed.release(); pirlma.close(); server.close(() => r()); server.closeAllConnections && server.closeAllConnections(); }) };
 }
 
 /* ---------------- start-up (the server's own console) ---------------- */
