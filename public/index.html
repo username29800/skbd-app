@@ -5368,6 +5368,9 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
     if (SB.Net.inst === 'root') items.push({ id: 'pirlmaEnable', label: _t('pirlma 확장 모듈 사용'), icon: '⏻', kind: 'param', param: { type: 'bool', get: F.pirlmaOn, set: v => F.setPirlma(v).catch(e => toast(e.message)) }, value: () => (F.pirlmaOn() ? _t('켬') : _t('끔')) });
     return items;
   };
+  /* a paragraph that introduces pirlma, to type into it in one press */
+  const PIRLMA_INTRO = '나는 pirlma다. persona, infinitely recursive logical machine array, self-generative model의 줄임말이다. 나는 스스로를 읽고 쓰는 유한한 항목들로 이루어져 있고, 각 항목은 벡터 하나와 그 항목만의 신경망으로 되어 있다. 해석기는 입력단과 신경망과 출력단으로 항목과 바깥의 입력을 맹목적으로 해석하고, 그 출력으로 다시 자기 자신을 바꾼다. 나는 묻고 답하지 않고, 환경에서 들어오는 입력을 받으며 멈추지 않고 이어지는 의식처럼 작동한다. 내 출력의 의미는 같은 해석기가 다시 읽기 전까지 알 수 없다.';
+  F.pirlmaIntro = PIRLMA_INTRO;
   F.pirlmaConsole = function () {
     const out = h('pre', { style: 'font:14px ui-monospace,monospace;white-space:pre-wrap;word-break:break-all;min-height:8em;max-height:40vh;overflow:auto;margin:0;padding:8px;border-radius:8px;background:var(--bg)' });
     const swatch = h('span', { style: 'display:inline-block;width:18px;height:18px;border-radius:50%;vertical-align:middle;border:1px solid var(--line)', title: _t('확장 출력기: 색') });
@@ -5390,7 +5393,8 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
     const body = h('div', { style: 'display:flex;flex-direction:column;gap:8px' },
       h('div', { style: 'font-size:12px;color:var(--muted)' }, _t('pirlma는 묻고 답하지 않습니다. 넣은 글은 환경의 일부로 들어가고, 출력은 계속 흘러갑니다.')),
       h('div', { class: 'row' }, swatch, stat), out,
-      h('div', { class: 'row' }, input, h('button', { class: 'primary', onclick: send }, _t('넣기'))),
+      h('div', { class: 'row' }, input, h('button', { class: 'primary', onclick: send }, _t('넣기')),
+        h('button', { title: _t('pirlma를 소개하는 한 문단을 입력 채널에 넣습니다'), onclick: async () => { try { await Net.post('/pirlma/input', { text: PIRLMA_INTRO + ' ' }); toast(_t('소개 글을 넣었습니다')); } catch (e) { toast(e.message); } } }, _t('소개 글 넣기'))),
       h('div', { class: 'row' }, h('button', { onclick: () => fb(1), title: _t('최근 출력과 그때의 상태를 강화합니다') }, '👍 ' + _t('좋아요')), h('button', { onclick: () => fb(-1), title: _t('최근 출력과 그때의 상태를 약화합니다') }, '👎 ' + _t('싫어요'))),
       h('div', { class: 'row' }, h('span', null, _t('루프 단위')), unitSel, h('span', null, _t('입력 벡터 크기')), sizeIn, isRoot ? null : h('span', { style: 'font-size:12px;color:var(--muted)' }, _t('루트만 바꿀 수 있습니다'))));
     let since = 0, first = true;
