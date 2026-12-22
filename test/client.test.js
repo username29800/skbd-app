@@ -312,6 +312,21 @@ test('virtual segObj: on the server; only once downloaded, a local path for the 
   void realH;
 });
 
+test('a virtual segObj is a segment of the canvas: it commits to the server, and another pad gets it', async () => {
+  const S = SB.S, App = SB.App, F = SB.Features;
+  const file = new File(['big file stand-in'], 'clip.bin', { type: 'application/octet-stream' });
+  const id = await F.placeVobj(file, 'clip.bin', 'application/octet-stream', [40, 40]);
+  assert.strictEqual(App.worldOf(id), 'main', 'not the local virtual-segment layer');
+  assert.ok(await App.commit(true), 'committed');
+  const doc = await SB.Net.get(`/canvases/${S.cid}`);
+  const line = doc.history.find(l => l.includes(id + '+NEW:'));
+  assert.ok(line, 'in the server history');
+  const st = app.store.canvases.get(S.cid).state(), g = st.segs[id], src = app.store.sources.get(g.src);
+  assert.strictEqual(src.role, 'vobj'); assert.strictEqual(src.name, 'clip.bin');
+  const ref = JSON.parse(new TextDecoder().decode(src.data));
+  assert.strictEqual((await SB.Net.get(`/canvases/${ref.canvas}/vobj`)).files.find(x => x.id === ref.id).name, 'clip.bin', 'the file on the server');
+});
+
 test('.skbd encode / decode round trip of a canvas document', async () => {
   const X = SB.Exchange;
   const d = await X.canvasDoc();
