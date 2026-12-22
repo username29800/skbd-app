@@ -334,6 +334,25 @@ function createApp(o) {
       const b = await json(req, SMALL_BODY); pirlma.input(String(b.text || '').slice(0, 500));
       return send(res, 200, { ok: true });
     }
+    if (route('POST', ['pirlma', 'feedback'])) { // learning (2): any signed-in instance
+      if (!pirlma.enabled) err(403, 'pirlma is turned off', 'pirlma-off');
+      const b = await json(req, SMALL_BODY), v = +b.value;
+      if (v !== 1 && v !== -1) err(400, 'value: 1 (like) or -1 (dislike)');
+      return send(res, 200, { outputs: pirlma.feedback(v) });
+    }
+    if (route('POST', ['pirlma', 'settings'])) { // the loop unit and the input size: the root's (it is one machine for all)
+      if (who !== ROOT) err(403, 'only the root changes how pirlma runs', 'root-only');
+      if (!pirlma.enabled) err(403, 'pirlma is turned off', 'pirlma-off');
+      const b = await json(req, SMALL_BODY);
+      try { if (b.unit != null) pirlma.setUnit(String(b.unit)); if (b.inputSize != null) pirlma.setInputSize(b.inputSize); } catch (e) { err(400, e.message, 'pirlma-setting'); }
+      return send(res, 200, pirlma.status(0));
+    }
+    if (route('POST', ['pirlma', 'reset'])) {
+      if (who !== ROOT) err(403, 'only the root resets pirlma', 'root-only');
+      if (!pirlma.enabled) err(403, 'turn pirlma on to reset it', 'pirlma-off');
+      pirlma.reset();
+      return send(res, 200, pirlma.status(0));
+    }
     if (route('POST', ['pirlma', 'enable'])) {
       if (who !== ROOT) err(403, 'only the root turns pirlma on or off', 'root-only');
       const b = await json(req, SMALL_BODY); inst.settings.pirlma = !!b.on; inst.saveSettings(); pirlma.setEnabled(!!b.on);

@@ -46,6 +46,15 @@ class PirlmaHost {
   }
   /** T2: something typed to it (it enters as its environment, a character a step; no answer is waited for) */
   input(text) { if (this.enabled) this.p.input(text); }
+  /** learning (2): a like (+1) or a dislike (-1) for what it put out lately */
+  feedback(v) { return this.p.reward(v); }
+  setUnit(u) { this.p.setUnit(u); }
+  setInputSize(g) { this.p.setInputSize(g); }
+  /** wipe everything it has become: a new machine from a new seed (saved at once) */
+  reset() {
+    this.p = new Pirlma((Date.now() ^ (Math.random() * 2 ** 31)) >>> 0);
+    this.save();
+  }
   /** T2: the server's own events */
   sense(name, amount) { if (this.enabled) this.p.sense(name, amount); }
   status(since) { return this.enabled ? Object.assign({ enabled: true }, this.p.status(since)) : { enabled: false }; }
