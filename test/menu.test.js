@@ -97,7 +97,7 @@ test('screen-edge bars: left menu buttons (top-level groups), bottom tool bar (a
     const grid = boxes.toolbar.kids[1];
     assert.strictEqual(grid.attrs.class, 'tbx'); assert.strictEqual(grid.kids.length, 12, '6 columns, 2 rows');
     const cell = n => n.tag === 'label' ? n.kids[0].kids[0] : label(n);
-    assert.deepStrictEqual(grid.kids.map(cell), ['select', 'unselect', '왼쪽', '오른쪽', '위', '아래', '지우개 14', '지우개 14', 'STEP · 지우개', '펜 3', '펜 3', 'STEP · 펜']);
+    assert.deepStrictEqual(grid.kids.map(cell), ['unselect', '위치', '왼쪽', '오른쪽', '위', '아래', '지우개 14', '지우개 14', 'STEP · 지우개', '펜 3', '펜 3', 'STEP · 펜']);
     // the radius buttons and the STEP fields
     SB.UI.radiusStep('erase', 1); assert.strictEqual(SB.S.settings.eraser.rOut, 15);
     assert.ok(SB.UI.stepInput('erase', '4')); SB.UI.radiusStep('erase', -1); assert.strictEqual(SB.S.settings.eraser.rOut, 11);
@@ -109,11 +109,20 @@ test('screen-edge bars: left menu buttons (top-level groups), bottom tool bar (a
     assert.ok(SB.UI.stepInput('pen', 'a')); SB.UI.radiusStep('pen', 1); assert.strictEqual(SB.S.settings.advas.r, 6.5, 'a: the advas brush radius');
     assert.deepStrictEqual(boxes.toolbar.kids[1].kids.map(cell).slice(9), ['advas 6.5', 'advas 6.5', 'STEP · advas']);
     assert.ok(SB.UI.stepInput('pen', 'P')); assert.strictEqual(SB.S.settings.barSteps.target, 'p');
-    // select and auto viewport scroll
-    const calls = []; const realAuto = SB.Features.autovp; SB.Features.autovp = (...a) => calls.push(a);
-    try { boxes.toolbar.kids[1].kids[3].attrs.onclick({ stopPropagation() {} }); } finally { SB.Features.autovp = realAuto; }
-    assert.deepStrictEqual(calls, [['scroll', 1, 0]]);
-    boxes.toolbar.kids[1].kids[0].attrs.onclick({ stopPropagation() {} }); assert.strictEqual(SB.S.tool, 'select');
+    // set segment position and auto viewport scroll
+    const calls = []; const realAuto = SB.Features.autovp, realMove = SB.Features.segMove;
+    SB.Features.autovp = (...a) => calls.push(a); SB.Features.segMove = async () => calls.push('move');
+    try { boxes.toolbar.kids[1].kids[3].attrs.onclick({ stopPropagation() {} }); boxes.toolbar.kids[1].kids[1].attrs.onclick({ stopPropagation() {} }); }
+    finally { SB.Features.autovp = realAuto; SB.Features.segMove = realMove; }
+    assert.deepStrictEqual(calls, [['scroll', 1, 0], 'move']);
+    // the select / unselect cycle: select -> select add -> unselect (back to the tool before) -> select
+    SB.S.tool = 'erase'; SB.UI.bars();
+    const cyc = () => { boxes.toolbar.kids[1].kids[0].attrs.onclick({ stopPropagation() {} }); return [SB.S.tool, cell(boxes.toolbar.kids[1].kids[0])]; };
+    SB.S.sel = ['x']; SB.S.selWorld = 'main'; SB.S.premerge = { main: {}, virtual: {} };
+    assert.deepStrictEqual(cyc(), ['select', 'select']);
+    assert.deepStrictEqual(cyc(), ['selectAdd', 'select add']);
+    assert.deepStrictEqual(cyc(), ['erase', 'unselect']); assert.deepStrictEqual(SB.S.sel, [], 'unselected');
+    assert.deepStrictEqual(cyc(), ['select', 'select']);
     SB.S.settings.barOpen = false; SB.UI.bars();
     SB.S.settings.variant = 'dedicated'; // the menu is the side screen: no menu toggle on the bar
     SB.UI.bars();
