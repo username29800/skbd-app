@@ -391,8 +391,9 @@
      it picks opens as a vertical panel right beside it (the menu panel, or the side screen in local-cached / dedicated,
      which sits there too); along the bottom, a horizontal tool bar for the tools used most:
      draw, erase, the advas brush (advas canvases only), open segObj and the virtual segment toggle; its last button
-     (펼치기) unfolds a 6 x 2 grid under it: select / unselect, the auto viewport scroll (four ways), the eraser radius
-     - / + / STEP and the pen or advas brush radius - / + / STEP (a number; p or a picks the pen or the advas brush) */
+     (펼치기) unfolds a 6 x 2 grid under it: a select / unselect cycle button, set segment position, the auto viewport
+     scroll (four ways), the eraser radius - / + / STEP and the pen or advas brush radius - / + / STEP (STEP: the
+     buttons' step, a number; p or a picks the pen or the advas brush) */
   UI.openGroup = function (id) {
     current(); const top = M.stack[0], g = itemsOf(top).find(x => x.id === id); if (!g) return; // the top-level groups, from any depth
     const pop = container().id === 'menuPop', open = pop && !document.getElementById('menuPop').classList.contains('hidden');
@@ -421,6 +422,14 @@
     st().barSteps = s; save(); UI.bars();
     return true;
   };
+  /** the select / unselect cycle: first (or after unselect) select, then select add, then unselect (back to the tool
+      used before select) */
+  UI.selectCycle = function () {
+    if (S.tool === 'select') Tools.set('selectAdd');
+    else if (S.tool === 'selectAdd') { App.unselect(); const back = S.preSelTool; Tools.set(back && !/^select/.test(back) && back !== 'shape' ? back : 'draw'); }
+    else { S.preSelTool = S.tool; Tools.set('select'); }
+    UI.bars();
+  };
   function moreGrid() {
     const s = steps(), pen = s.target === 'a' ? ['advas', st().advas.r] : [_t('펜'), st().brush.rOut];
     const stepIn = (what, title) => {
@@ -431,8 +440,10 @@
     };
     const vp = (icon, label, dx, dy) => barBtn(icon, label, false, () => F().autovp('scroll', dx, dy), _t('auto viewport {0}', label));
     return h('div', { class: 'tbx' },
-      barBtn('☝', 'select', S.tool === 'select' && !S.pick, () => { Tools.set('select'); UI.used(Tools.AREA.select, 'select'); }, _t('세그먼트 선택')),
-      barBtn('✕', 'unselect', false, () => App.unselect(), _t('선택 해제')),
+      S.tool === 'select' ? barBtn('☝', 'select', true, UI.selectCycle, _t('select: 한 번 더 누르면 select add'))
+        : S.tool === 'selectAdd' ? barBtn('☝＋', 'select add', true, UI.selectCycle, _t('select add: 한 번 더 누르면 unselect'))
+          : barBtn('✕', 'unselect', false, UI.selectCycle, _t('누르면 select → select add → unselect 순서로 바뀝니다')),
+      barBtn('✥', _t('위치'), false, () => { F().segMove().catch(e => toast(e.message)); }, _t('set segment position: 선택한 세그먼트의 새 좌측 상단을 찍습니다')),
       vp('←', _t('왼쪽'), -1, 0), vp('→', _t('오른쪽'), 1, 0), vp('↑', _t('위'), 0, -1), vp('↓', _t('아래'), 0, 1),
       barBtn('−', _t('지우개 {0}', st().eraser.rOut), false, () => UI.radiusStep('erase', -1), _t('지우개 반지름을 STEP만큼 줄입니다')),
       barBtn('+', _t('지우개 {0}', st().eraser.rOut), false, () => UI.radiusStep('erase', 1), _t('지우개 반지름을 STEP만큼 늘립니다')),
