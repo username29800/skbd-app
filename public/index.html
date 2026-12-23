@@ -3911,7 +3911,7 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
         sub('m-obj', 'segObj', '📦', () => segObjOn() ? [
           chg('objNew', _t('segObj 만들기'), '✚', _t('형식을 고르고, 원하면 올릴 파일도 고릅니다. 파일이 없으면 빈 segObj가 됩니다'), () => F().objCreate()),
           objOpen(_t('segObj 열기')),
-          chg('objUp', _t('파일 올리기'), '⬆', _t('파일을 고른 뒤 위치를 찍습니다 (용량 초과 시 cached segObj)'), () => F().objUpload()),
+          chg('objUp', _t('파일 올리기'), '⬆', _t('파일을 고른 뒤 위치를 찍습니다. 문서는 텍스트 segObj와 cached segObj 중 고르고, 용량 초과 시 cached segObj'), () => F().objUpload()),
           chg('plcNew', _t('새 plc (Penless Canvas)'), '🗂', _t('피드형 segObj를 만듭니다'), () => F().plcNew()),
           act('vobjList', _t('cached segObj 목록'), '📦', () => F().vobjList()),
         ] : [act('objNone', _t('segObj가 켜진 캔버스에서만 쓸 수 있습니다'), 'ⓘ', () => toast(_t('캔버스를 만들 때 segObj 지원을 켜세요')), { wide: true }), objOpen(_t('첨부 열기'))]),
@@ -4781,11 +4781,139 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
   /* advas: the radius by a tapped point or a drawn circle is part of acosmosu (client/acosmosu.js), F.radiusPanel */
 
   /* ---------------- segObj ---------------- */
+  /* documents: text, markdown, XML, pdf and any format it does not know. An uploaded document goes up as one of two:
+       cached segObj  the file as it is, kept on the server; downloaded, then opened as a virtual segObj
+       text segObj    the document's text in the canvas, shown as text (never rendered) and editable in witmed:
+                      text and markdown as they are, XML as its source, an unknown format read as UTF-8 text, a PDF's
+                      text taken out of its pages (only the text: no pictures or layout) */
+  F.DOC_KINDS = { text: _t('텍스트'), markdown: _t('마크다운'), xml: 'XML', pdf: 'PDF', unknown: _t('알 수 없는 형식') };
+  /** the document kind of a file, or null when it is not a document (an image, audio, video, a plc feed) */
+  F.docKind = function (mime, name) {
+    mime = String(mime || '').toLowerCase();
+    if (mime === 'application/x-sboard-plc' || /\.plc$/i.test(name || '')) return null;
+    const k = F.previewKind(mime, name);
+    return k === 'none' ? 'unknown' : ['text', 'markdown', 'xml', 'pdf'].includes(k) ? k : null;
+  };
+  /** a PDF's text, as far as it can be taken out: the strings its pages show (Tj, TJ, ' and "), from plain or
+      Flate-compressed content streams, a line for each line it moves to. Fonts that map glyphs without a Unicode
+      table (common in CJK PDFs) give nothing readable, so the result can be empty */
+  F.pdfText = async function (bytes) {
+    const raw = Array.from(bytes, b => String.fromCharCode(b)).join(''), out = [];
+    const inflate = async u8 => {
+      if (typeof DecompressionStream !== 'function') return null;
+      try { const st = new Blob([u8]).stream().pipeThrough(new DecompressionStream('deflate')); return new Uint8Array(await new Response(st).arrayBuffer()); } catch (e) { return null; }
+    };
+    const re = /stream\r?\n/g; let m;
+    while ((m = re.exec(raw))) {
+      if (raw.slice(m.index - 3, m.index) === 'end') continue; // the end of a stream, not a start
+      const start = m.index + m[0].length, end = raw.indexOf('endstream', start); if (end < 0) break;
+      const dict = raw.slice(Math.max(0, raw.lastIndexOf('<<', m.index)), m.index);
+      if (/\/Subtype\s*\/(Image|Form)|\/Type\s*\/(XRef|ObjStm|Metadata)|\/Length1/.test(dict)) { re.lastIndex = end; continue; }
+      let body = Uint8Array.from(raw.slice(start, end).replace(/\r?\n$/, ''), c => c.charCodeAt(0));
+      if (/FlateDecode/.test(dict)) { body = await inflate(body); if (!body) { re.lastIndex = end; continue; } }
+      else if (/\/Filter/.test(dict)) { re.lastIndex = end; continue; }
+      const t = pdfShown(Array.from(body, b => String.fromCharCode(b)).join(''));
+      if (t.trim()) out.push(t.trim());
+      re.lastIndex = end;
+    }
+    return out.join('\n\n');
+  };
+  function pdfShown(c) {
+    let out = '', i = 0;
+    const str = () => { // a (literal) string at c[i] == '('
+      let d = 1, r = ''; i++;
+      while (i < c.length && d) {
+        const ch = c[i++];
+        if (ch === '\\') {
+          const n = c[i++];
+          if (/[0-7]/.test(n)) { let o = n; while (o.length < 3 && /[0-7]/.test(c[i])) o += c[i++]; r += String.fromCharCode(parseInt(o, 8)); }
+          else r += ({ n: '\n', r: '\r', t: '\t', b: '\b', f: '\f' })[n] || (n === '\r' || n === '\n' ? '' : n);
+        } else if (ch === '(') { d++; r += ch; } else if (ch === ')') { d--; if (d) r += ch; } else r += ch;
+      }
+      return r;
+    };
+    const hexs = () => { const e = c.indexOf('>', i); const hx = c.slice(i + 1, e).replace(/\s+/g, ''); i = e + 1; let r = ''; for (let k = 0; k < hx.length; k += 2) r += String.fromCharCode(parseInt((hx.slice(k, k + 2) + '0').slice(0, 2), 16)); return r; };
+    const dec = r => { // UTF-16BE with its mark, else one byte a character
+      if (r.charCodeAt(0) === 0xfe && r.charCodeAt(1) === 0xff) { let u = ''; for (let k = 2; k + 1 < r.length; k += 2) u += String.fromCharCode(r.charCodeAt(k) << 8 | r.charCodeAt(k + 1)); return u; }
+      return r;
+    };
+    let pend = [];
+    while (i < c.length) {
+      const ch = c[i];
+      if (ch === '(') { pend.push(dec(str())); continue; }
+      if (ch === '<' && c[i + 1] !== '<') { pend.push(dec(hexs())); continue; }
+      if (ch === '[' || ch === ']') { i++; continue; }
+      if (/\s/.test(ch)) { i++; continue; }
+      let w = ''; while (i < c.length && !/[\s()<>\[\]\/]/.test(c[i])) w += c[i++];
+      if (!w) { i++; continue; }
+      if (w === 'Tj' || w === 'TJ') { out += pend.join(''); pend = []; }
+      else if (w === "'" || w === '"') { out += '\n' + pend.join(''); pend = []; }
+      else if (w === 'T*' || w === 'ET') { out += '\n'; pend = []; }
+      else if (w === 'Td' || w === 'TD' || w === 'Tm') { if (!/\n$/.test(out) && out) out += '\n'; pend = []; }
+      else if (!/^[-+.\d]+$/.test(w)) pend = [];
+    }
+    return out.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n');
+  }
+  /** a document as a text segObj's content: { mime, name, data, warn } (throws when a PDF shows no text) */
+  F.docAsText = async function (bytes, kind, name) {
+    const C8 = C.utf8;
+    if (kind === 'text' || kind === 'markdown') return { mime: kind === 'markdown' ? 'text/markdown' : (/^text\/|json|javascript/.test(guessMime(name)) ? guessMime(name) : 'text/plain'), name, data: bytes };
+    const txtName = /\.txt$/i.test(name) ? name : name + '.txt';
+    if (kind === 'pdf') {
+      const t = await F.pdfText(bytes);
+      if (!t.trim()) throw new Error(_t('이 PDF에서 글자를 꺼내지 못했습니다 (그림으로 된 PDF이거나 글꼴에 유니코드 표가 없습니다). cached segObj로 올려 보세요'));
+      return { mime: 'text/plain', name: txtName, data: C8.encode(t) };
+    }
+    const text = new TextDecoder('utf-8').decode(bytes); // XML as its source; an unknown format read as text
+    let bad = 0; for (const ch of text) if (ch === '\ufffd' || ch === '\u0000') bad++;
+    const warn = text.length && bad / text.length > 0.05 ? _t('글자로 읽을 수 없는 부분이 {0}% 있습니다. 바이너리 파일이면 cached segObj가 맞습니다', Math.round(bad * 100 / text.length)) : null;
+    return { mime: 'text/plain', name: txtName, data: C8.encode(text.replace(/\u0000/g, '')), warn };
+  };
+  /** asks how a document goes up: 'text', 'cached' or null (cancelled) */
+  F.askDocUpload = async function (file, kind) {
+    const what = {
+      text: _t('글 그대로 캔버스에 둡니다. witmed로 편집할 수 있습니다.'),
+      markdown: _t('마크다운 글 그대로 캔버스에 둡니다. witmed로 편집할 수 있습니다.'),
+      xml: _t('XML 소스를 글로 보여 줍니다 (렌더링하지 않음). 이름 끝에 .txt가 붙습니다.'),
+      pdf: _t('PDF 페이지의 글자만 꺼내 글로 둡니다. 그림과 배치는 빠지고, 글자를 꺼내지 못하는 PDF도 있습니다.'),
+      unknown: _t('파일을 UTF-8 글로 읽습니다. 바이너리 파일이면 글자가 깨집니다.'),
+    }[kind];
+    const info = App.canvasInfo(), limit = info && info.segObj && info.segObj.limit;
+    const body = h('div', { style: 'display:flex;flex-direction:column;gap:8px' },
+      h('div', null, h('b', null, file.name), ' · ', F.DOC_KINDS[kind], ' · ', file.size + ' B'),
+      h('div', null, h('b', null, _t('텍스트 segObj: ')), what),
+      h('div', null, h('b', null, _t('cached segObj: ')), _t('파일을 그대로 서버에 둡니다. 내려받은 뒤 가상 segObj로 불러와 연결 앱으로 엽니다.')),
+      limit ? h('div', { style: 'font-size:12px;color:var(--muted)' }, _t('텍스트가 캔버스 용량 제한({0} B)을 넘으면 cached segObj가 됩니다', limit)) : null);
+    return D.openDialog(_t('문서 올리기: {0}', F.DOC_KINDS[kind]), body, [[_t('취소'), null], [_t('cached segObj'), 'cached'], [_t('텍스트 segObj'), 'text', true]]);
+  };
+  /** places an uploaded document as it was chosen ('text' or 'cached'); o.name, o.at. -> the segment id */
+  F.placeDoc = async function (file, as, o) {
+    o = o || {};
+    const info = App.canvasInfo(); if (!info || !info.segObj) throw new Error(_t('segObj가 켜진 캔버스에서만 만들 수 있습니다'));
+    const mime = file.type || guessMime(file.name), kind = F.docKind(mime, file.name) || 'unknown';
+    let name = String(o.name || '').trim() || file.name;
+    if (!/\.\w+$/.test(name)) name += ((/\.\w+$/.exec(file.name) || [''])[0]);
+    if (as === 'cached') { const id = await F.placeCached(file, name, mime, o.at); toast(_t('cached segObj로 올렸습니다. 내려받은 뒤 가상 segObj로 불러올 수 있습니다')); return id; }
+    const t = await F.docAsText(new Uint8Array(await file.arrayBuffer()), kind, name);
+    if (t.warn) toast(t.warn);
+    const limit = info.segObj.limit;
+    if (limit && t.data.length > limit) {
+      const id = await F.placeCached(new Blob([t.data], { type: t.mime }), t.name, t.mime, o.at);
+      toast(_t('텍스트가 용량 제한을 넘어 cached segObj로 등록했습니다')); return id;
+    }
+    const p = o.at || (await pick(_t('놓을 위치(좌측 상단)를 찍으세요'), 1))[0], id = App.newId();
+    App.op('main', id, 'NEW', [Math.round(p[0]), Math.round(p[1]), 96, 96, { t: 'o', mime: t.mime, name: t.name, role: 'segobj', data: t.data }]);
+    if (S.settings.objMode) App.objSelect(id);
+    return id;
+  };
   const SEGOBJ_TYPES = /^(image\/(jpeg|png|bmp|gif|webp)|audio\/(mpeg|wav|x-wav|opus|ogg|x-ms-wma|midi|mid|aac|mp4|x-m4a)|video\/(mp4|quicktime|x-matroska|x-msvideo|webm)|text\/(plain|markdown|xml|html|javascript)|application\/(xml|pdf|json|x-sboard-plc))$/;
   F.objUpload = async function () {
     const f = await fileInput(''); if (!f) return;
     const info = App.canvasInfo(); if (!info || !info.segObj) throw new Error(_t('segObj가 켜진 캔버스에서만 만들 수 있습니다'));
     const limit = info.segObj.limit, mime = f.type || guessMime(f.name);
+    // a document (text, markdown, XML, pdf, or a format it does not know): a cached segObj or a text segObj, as chosen
+    const doc = F.docKind(mime, f.name);
+    if (doc) { const as = await F.askDocUpload(f, doc); if (!as) return; await F.placeDoc(f, as); return; }
     if ((limit && f.size > limit) || !SEGOBJ_TYPES.test(mime)) {
       // over the limit (or a format segObj does not show): a cached segObj, the file kept on the server
       await F.placeCached(f, f.name, mime);
@@ -4817,17 +4945,19 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
      PDF page. Audio and video can't start empty, so they take a file. */
   const enc = s => C.utf8.encode(s);
   F.OBJ_FORMATS = [
-    { key: 'text', label: _t('텍스트'), icon: '📄', mime: 'text/plain', ext: 'txt', family: /^text\/plain$/, empty: () => enc('') },
-    { key: 'markdown', label: _t('마크다운'), icon: '📝', mime: 'text/markdown', ext: 'md', family: /^text\/markdown$/, empty: () => enc('# \n') },
-    { key: 'json', label: 'JSON', icon: '{}', mime: 'application/json', ext: 'json', family: /^application\/json$/, empty: () => enc('{}\n') },
-    { key: 'javascript', label: 'JavaScript', icon: 'JS', mime: 'text/javascript', ext: 'js', family: /^text\/javascript$/, empty: () => enc('') },
-    { key: 'xml', label: _t('XML (내려받기만)'), icon: '⟨⟩', mime: 'application/xml', ext: 'xml', family: /^(application|text)\/xml$/, empty: () => enc('<?xml version="1.0" encoding="UTF-8"?>\n<root/>\n') },
-    { key: 'plc', label: _t('plc 피드'), icon: '🗂', mime: 'application/x-sboard-plc', ext: 'plc', family: /^application\/x-sboard-plc$/, empty: () => enc(JSON.stringify({ posts: [] })) },
-    { key: 'image', label: _t('이미지'), icon: '🖼', mime: 'image/png', ext: 'png', family: /^image\/(jpeg|png|bmp|gif|webp)$/, empty: () => root.SBRaster.encodePNG(root.SBRaster.filled(256, 256, [255, 255, 255, 255])) },
-    { key: 'pdf', label: 'PDF', icon: '📕', mime: 'application/pdf', ext: 'pdf', family: /^application\/pdf$/, empty: () => F.blankPdf() },
-    { key: 'audio', label: _t('오디오 (파일 필요)'), icon: '🎵', mime: 'audio/mpeg', ext: 'mp3', family: /^audio\//, empty: null },
-    { key: 'video', label: _t('비디오 (파일 필요)'), icon: '🎬', mime: 'video/mp4', ext: 'mp4', family: /^video\//, empty: null },
+    { key: 'text', group: 'doc', label: _t('텍스트'), icon: '📄', mime: 'text/plain', ext: 'txt', family: /^text\/plain$/, empty: () => enc('') },
+    { key: 'markdown', group: 'doc', label: _t('마크다운'), icon: '📝', mime: 'text/markdown', ext: 'md', family: /^text\/markdown$/, empty: () => enc('# \n') },
+    { key: 'xml', group: 'doc', label: _t('XML (내려받기만)'), icon: '⟨⟩', mime: 'application/xml', ext: 'xml', family: /^(application|text)\/xml$/, empty: () => enc('<?xml version="1.0" encoding="UTF-8"?>\n<root/>\n') },
+    { key: 'pdf', group: 'doc', label: 'PDF', icon: '📕', mime: 'application/pdf', ext: 'pdf', family: /^application\/pdf$/, empty: () => F.blankPdf() },
+    { key: 'other', group: 'doc', label: _t('기타 문서 (파일 필요)'), icon: '📎', mime: 'application/octet-stream', ext: 'txt', family: /^/, empty: null },
+    { key: 'json', group: 'data', label: 'JSON', icon: '{}', mime: 'application/json', ext: 'json', family: /^application\/json$/, empty: () => enc('{}\n') },
+    { key: 'javascript', group: 'data', label: 'JavaScript', icon: 'JS', mime: 'text/javascript', ext: 'js', family: /^text\/javascript$/, empty: () => enc('') },
+    { key: 'plc', group: 'data', label: _t('plc 피드'), icon: '🗂', mime: 'application/x-sboard-plc', ext: 'plc', family: /^application\/x-sboard-plc$/, empty: () => enc(JSON.stringify({ posts: [] })) },
+    { key: 'image', group: 'media', label: _t('이미지'), icon: '🖼', mime: 'image/png', ext: 'png', family: /^image\/(jpeg|png|bmp|gif|webp)$/, empty: () => root.SBRaster.encodePNG(root.SBRaster.filled(256, 256, [255, 255, 255, 255])) },
+    { key: 'audio', group: 'media', label: _t('오디오 (파일 필요)'), icon: '🎵', mime: 'audio/mpeg', ext: 'mp3', family: /^audio\//, empty: null },
+    { key: 'video', group: 'media', label: _t('비디오 (파일 필요)'), icon: '🎬', mime: 'video/mp4', ext: 'mp4', family: /^video\//, empty: null },
   ];
+  F.OBJ_GROUPS = [['doc', _t('문서')], ['data', _t('데이터·피드')], ['media', _t('미디어')]];
   /** one blank A4 page */
   F.blankPdf = function () {
     const objs = ['<< /Type /Catalog /Pages 2 0 R >>', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>', '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << >> >>'];
@@ -4844,6 +4974,11 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
     const info = App.canvasInfo(); if (!info || !info.segObj) throw new Error(_t('segObj가 켜진 캔버스에서만 만들 수 있습니다'));
     const file = o.file || null;
     let mime = fmt.mime, data, name = String(o.name || '').trim() || (file ? file.name : 'new.' + fmt.ext);
+    if (file && fmt.group === 'doc') { // a document file: a text segObj (default) or a cached segObj
+      const fm = file.type || guessMime(file.name), kind = F.docKind(fm, file.name);
+      if (fmt.key !== 'other' && !fmt.family.test(fm) && kind !== fmt.key) throw new Error(_t('고른 형식({0})과 파일 형식({1})이 다릅니다', fmt.label, fm));
+      return F.placeDoc(file, o.as === 'cached' ? 'cached' : 'text', { name: o.name, at: o.at });
+    }
     if (file) {
       const fm = file.type || guessMime(file.name);
       if (!fmt.family.test(fm)) throw new Error(_t('고른 형식({0})과 파일 형식({1})이 다릅니다', fmt.label, fm));
@@ -4868,21 +5003,33 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
   /** segObj 만들기: the dialog (format tiles, a name, a file to upload if wanted), then objMake */
   F.objCreate = async function (at) {
     const info = App.canvasInfo(); if (!info || !info.segObj) { toast(_t('segObj가 켜진 캔버스에서만 만들 수 있습니다. 캔버스를 만들 때 segObj 지원을 켜세요')); return null; }
-    let fmt = F.OBJ_FORMATS[0], file = null;
+    let fmt = F.OBJ_FORMATS[0], file = null, as = 'text';
     const name = h('input', { placeholder: _t('비우면 new.{0}', fmt.ext), style: 'width:100%' });
-    const tiles = h('div', { class: 'grid', style: 'display:grid;grid-template-columns:repeat(3,1fr);gap:6px' });
+    const tiles = h('div', { style: 'display:flex;flex-direction:column;gap:6px' });
     const fileLb = h('span', { style: 'color:var(--muted)' }, _t('파일 없음 (빈 segObj)'));
-    const drawTiles = () => tiles.replaceChildren(...F.OBJ_FORMATS.map(f => h('button', { class: f === fmt ? 'on' : '', onclick: () => { fmt = f; name.placeholder = file ? file.name : _t('비우면 new.{0}', f.ext); drawTiles(); } }, f.icon + ' ' + f.label)));
+    // a document file goes up as a text segObj or a cached segObj
+    const asRow = h('div', { class: 'row', style: 'display:flex;gap:6px;align-items:center;flex-wrap:wrap' });
+    const drawAs = () => {
+      const show = !!file && fmt.group === 'doc';
+      asRow.style.display = show ? 'flex' : 'none';
+      asRow.replaceChildren(h('b', null, _t('올리는 방식')),
+        h('button', { class: as === 'text' ? 'on' : '', onclick: () => { as = 'text'; drawAs(); } }, _t('텍스트 segObj')),
+        h('button', { class: as === 'cached' ? 'on' : '', onclick: () => { as = 'cached'; drawAs(); } }, _t('cached segObj')),
+        h('span', { style: 'font-size:12px;color:var(--muted)' }, as === 'text' ? _t('글로 캔버스에 둡니다 (XML은 소스, PDF는 꺼낸 글자, 알 수 없는 형식은 UTF-8 글)') : _t('파일 그대로 서버에 둡니다 (내려받은 뒤 가상 segObj)')));
+    };
+    const drawTiles = () => tiles.replaceChildren(...F.OBJ_GROUPS.map(([g, gl]) => h('div', null, h('div', { style: 'font-size:12px;color:var(--muted);margin:2px 0' }, gl),
+      h('div', { class: 'grid', style: 'display:grid;grid-template-columns:repeat(3,1fr);gap:6px' }, F.OBJ_FORMATS.filter(f => f.group === g).map(f => h('button', { class: f === fmt ? 'on' : '', onclick: () => { fmt = f; name.placeholder = file ? file.name : _t('비우면 new.{0}', f.ext); drawTiles(); drawAs(); } }, f.icon + ' ' + f.label))))));
     drawTiles();
-    const pickFile = h('button', { onclick: async () => { const f = await fileInput(fmt.key === 'image' ? 'image/*' : fmt.key === 'audio' ? 'audio/*' : fmt.key === 'video' ? 'video/*' : ''); if (!f) return; file = f; fileLb.textContent = f.name + ' · ' + f.size + ' B'; name.placeholder = f.name; } }, _t('올릴 파일 고르기 (선택)'));
-    const dropFile = h('button', { onclick: () => { file = null; fileLb.textContent = _t('파일 없음 (빈 segObj)'); name.placeholder = _t('비우면 new.{0}', fmt.ext); } }, _t('파일 빼기'));
+    const pickFile = h('button', { onclick: async () => { const f = await fileInput(fmt.key === 'image' ? 'image/*' : fmt.key === 'audio' ? 'audio/*' : fmt.key === 'video' ? 'video/*' : ''); if (!f) return; file = f; fileLb.textContent = f.name + ' · ' + f.size + ' B'; name.placeholder = f.name; drawAs(); } }, _t('올릴 파일 고르기 (선택)'));
+    const dropFile = h('button', { onclick: () => { file = null; fileLb.textContent = _t('파일 없음 (빈 segObj)'); name.placeholder = _t('비우면 new.{0}', fmt.ext); drawAs(); } }, _t('파일 빼기'));
+    drawAs();
     const body = h('div', { style: 'display:flex;flex-direction:column;gap:8px' },
       h('b', null, _t('형식')), tiles, h('b', null, _t('이름')), name,
-      h('b', null, _t('올릴 파일')), h('div', { class: 'row', style: 'display:flex;gap:6px;align-items:center;flex-wrap:wrap' }, pickFile, dropFile, fileLb),
+      h('b', null, _t('올릴 파일')), h('div', { class: 'row', style: 'display:flex;gap:6px;align-items:center;flex-wrap:wrap' }, pickFile, dropFile, fileLb), asRow,
       at ? h('div', { style: 'font-size:12px;color:var(--muted)' }, _t('누른 자리({0}, {1})에 만듭니다', at[0], at[1])) : null);
     const ok = await D.openDialog(_t('segObj 만들기'), body, [[_t('취소'), null], [_t('만들기'), () => true, true]]);
     if (!ok) return null;
-    try { return await F.objMake({ format: fmt.key, name: name.value, file, at }); } catch (e) { toast(e.message); return null; }
+    try { return await F.objMake({ format: fmt.key, name: name.value, file, at, as }); } catch (e) { toast(e.message); return null; }
   };
   F.plcNew = async function () {
     const name = await D.askText(_t('plc 이름'), 'feed'); if (!name) return;

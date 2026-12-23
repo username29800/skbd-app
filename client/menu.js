@@ -145,7 +145,7 @@
         sub('m-obj', 'segObj', '📦', () => segObjOn() ? [
           chg('objNew', _t('segObj 만들기'), '✚', _t('형식을 고르고, 원하면 올릴 파일도 고릅니다. 파일이 없으면 빈 segObj가 됩니다'), () => F().objCreate()),
           objOpen(_t('segObj 열기')),
-          chg('objUp', _t('파일 올리기'), '⬆', _t('파일을 고른 뒤 위치를 찍습니다 (용량 초과 시 cached segObj)'), () => F().objUpload()),
+          chg('objUp', _t('파일 올리기'), '⬆', _t('파일을 고른 뒤 위치를 찍습니다. 문서는 텍스트 segObj와 cached segObj 중 고르고, 용량 초과 시 cached segObj'), () => F().objUpload()),
           chg('plcNew', _t('새 plc (Penless Canvas)'), '🗂', _t('피드형 segObj를 만듭니다'), () => F().plcNew()),
           act('vobjList', _t('cached segObj 목록'), '📦', () => F().vobjList()),
         ] : [act('objNone', _t('segObj가 켜진 캔버스에서만 쓸 수 있습니다'), 'ⓘ', () => toast(_t('캔버스를 만들 때 segObj 지원을 켜세요')), { wide: true }), objOpen(_t('첨부 열기'))]),

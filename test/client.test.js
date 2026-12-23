@@ -184,6 +184,43 @@ test('segObj 만들기: a format and an optional file; without a file it starts 
   void S;
 });
 
+test('segObj documents (text, markdown, XML, pdf, unknown): an upload is a text segObj or a cached segObj, as chosen', async () => {
+  const App = SB.App, F = SB.Features, C = global.SBCodec, R = SB.Render, zlib = require('zlib');
+  const src = id => { const g = App.state('main').segs[id]; return R.sources.get(g.src); };
+  const file = (name, type, data) => new File([data], name, { type });
+  // the document kinds; images, media and plc feeds are not documents
+  const k = F.docKind;
+  assert.deepStrictEqual([k('text/plain', 'a.txt'), k('text/markdown', 'a.md'), k('application/xml', 'a.xml'), k('text/html', 'a.html'), k('application/pdf', 'a.pdf'), k('application/octet-stream', 'a.docx'), k('', 'a.log')],
+    ['text', 'markdown', 'xml', 'xml', 'pdf', 'unknown', 'unknown']);
+  assert.deepStrictEqual([k('image/png', 'a.png'), k('audio/mpeg', 'a.mp3'), k('video/mp4', 'a.mp4'), k('application/x-sboard-plc', 'a.plc')], [null, null, null, null]);
+  // a PDF's text: plain and Flate-compressed content streams, UTF-16 strings, line moves
+  const s1 = 'BT /F1 12 Tf 72 700 Td (Hello World) Tj ET', s2 = zlib.deflateSync(Buffer.from('BT 72 680 Td [(Sec) -20 (ond)] TJ T* (line \\(2\\)) Tj 0 -14 Td <FEFFD55CAE00> Tj ET'));
+  const img = Buffer.from('not text (Nope) Tj');
+  const pdf = Buffer.concat([Buffer.from('%PDF-1.4\n1 0 obj\n<< /Length ' + s1.length + ' >>\nstream\n' + s1 + '\nendstream\nendobj\n2 0 obj\n<< /Length ' + s2.length + ' /Filter /FlateDecode >>\nstream\n'), s2,
+    Buffer.from('\nendstream\nendobj\n3 0 obj\n<< /Subtype /Image /Length ' + img.length + ' >>\nstream\n'), img, Buffer.from('\nendstream\nendobj\n%%EOF\n')]);
+  const text = await F.pdfText(new Uint8Array(pdf));
+  assert.ok(text.includes('Hello World') && text.includes('Second') && text.includes('line (2)') && text.includes('한글'), text);
+  assert.ok(!text.includes('Nope'), 'image streams are skipped');
+  // a text segObj: the PDF's text, the XML's source shown as text, an unknown format read as text
+  let s = src(await F.objMake({ format: 'pdf', file: file('doc.pdf', 'application/pdf', pdf), at: [0, 0] }));
+  assert.deepStrictEqual([s.mime, s.name, s.role], ['text/plain', 'doc.pdf.txt', 'segobj']); assert.ok(C.utf8.decode(s.data).includes('Hello World'));
+  s = src(await F.placeDoc(file('feed.xml', 'application/xml', '<a><b>x</b></a>'), 'text', { at: [0, 0] }));
+  assert.deepStrictEqual([s.mime, s.name, C.utf8.decode(s.data)], ['text/plain', 'feed.xml.txt', '<a><b>x</b></a>']);
+  assert.strictEqual(F.previewKind(s.mime, s.name), 'text', 'shown as text (never rendered), editable in witmed');
+  s = src(await F.objMake({ format: 'other', file: file('run.log', '', 'line 1\nline 2'), at: [0, 0] }));
+  assert.deepStrictEqual([s.name, C.utf8.decode(s.data)], ['run.log.txt', 'line 1\nline 2']);
+  s = src(await F.objMake({ format: 'markdown', file: file('n.md', 'text/markdown', '# hi'), at: [0, 0] }));
+  assert.deepStrictEqual([s.mime, s.name, C.utf8.decode(s.data)], ['text/markdown', 'n.md', '# hi'], 'text and markdown as they are');
+  const bin = await F.docAsText(new Uint8Array([0, 0, 255, 254, 0, 1, 2, 3]), 'unknown', 'x.bin');
+  assert.ok(bin.warn, 'a binary file read as text is warned about');
+  await assert.rejects(F.docAsText(new Uint8Array(Buffer.from('%PDF-1.4\n%%EOF')), 'pdf', 'empty.pdf'), /cached segObj/, 'no text in the PDF: try a cached segObj');
+  // a cached segObj: the file as it is, on the server
+  s = src(await F.objMake({ format: 'pdf', file: file('keep.pdf', 'application/pdf', pdf), as: 'cached', at: [0, 0] }));
+  assert.deepStrictEqual([s.role, s.name, s.mime], ['cached', 'keep.pdf', 'application/pdf']);
+  await assert.rejects(F.objMake({ format: 'xml', file: file('a.png', 'image/png', 'x'), at: [0, 0] }), /다릅니다/);
+  assert.ok(await App.commit(true), 'they commit');
+});
+
 test('skbd-session: role build and assignment are button menus (tiles only, no forms)', async () => {
   const S = SB.S, F = SB.Features, Net = SB.Net;
   const sleep = ms => new Promise(r => setTimeout(r, ms));
