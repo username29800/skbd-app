@@ -84,11 +84,37 @@ test('screen-edge bars: left menu buttons (top-level groups), bottom tool bar (a
     const left = boxes.leftbar.kids.filter(b => b.tag === 'button').map(label);
     assert.deepStrictEqual(left.slice(0, 2), ['메뉴 홈', '뒤로']);
     for (const g of ['그리기', '그림 도구', '캔버스 / 세그먼트', '뷰포트', '교환', '계산', '설정']) assert.ok(left.includes(g), g);
-    assert.deepStrictEqual(boxes.toolbar.kids.map(label), ['그리기', '지우개', 'segObj 열기', '가상 세그먼트']);
+    const row = () => boxes.toolbar.kids[0].kids;
+    assert.deepStrictEqual(row().map(label), ['그리기', '지우개', 'segObj 열기', '가상 세그먼트', '펼치기']);
+    assert.strictEqual(boxes.toolbar.kids.length, 1, 'folded: the bar alone');
     SB.S.canvases = [{ id: 'c1', name: 'one', kind: 'advas', w: 800, h: 600 }];
     SB.UI.bars();
     assert.deepStrictEqual(stray(boxes.toolbar.kids), []);
-    assert.deepStrictEqual(boxes.toolbar.kids.map(label), ['그리기', '지우개', 'advas 브러시', 'segObj 열기', '가상 세그먼트']);
+    assert.deepStrictEqual(row().map(label), ['그리기', '지우개', 'advas 브러시', 'segObj 열기', '가상 세그먼트', '펼치기']);
+    // 펼치기: a 6 x 2 grid under the bar
+    row()[5].attrs.onclick({ stopPropagation() {} });
+    assert.strictEqual(SB.S.settings.barOpen, true); assert.strictEqual(label(row()[5]), '접기');
+    const grid = boxes.toolbar.kids[1];
+    assert.strictEqual(grid.attrs.class, 'tbx'); assert.strictEqual(grid.kids.length, 12, '6 columns, 2 rows');
+    const cell = n => n.tag === 'label' ? n.kids[0].kids[0] : label(n);
+    assert.deepStrictEqual(grid.kids.map(cell), ['select', 'unselect', '왼쪽', '오른쪽', '위', '아래', '지우개 14', '지우개 14', 'STEP · 지우개', '펜 3', '펜 3', 'STEP · 펜']);
+    // the radius buttons and the STEP fields
+    SB.UI.radiusStep('erase', 1); assert.strictEqual(SB.S.settings.eraser.rOut, 15);
+    assert.ok(SB.UI.stepInput('erase', '4')); SB.UI.radiusStep('erase', -1); assert.strictEqual(SB.S.settings.eraser.rOut, 11);
+    assert.ok(!SB.UI.stepInput('erase', 'a'), 'the eraser step takes a number only'); assert.ok(!SB.UI.stepInput('pen', '-2')); assert.ok(!SB.UI.stepInput('pen', '0'));
+    assert.ok(SB.UI.stepInput('pen', '0.5')); SB.UI.radiusStep('pen', 1); assert.strictEqual(SB.S.settings.brush.rOut, 3.5);
+    for (let i = 0; i < 20; i++) SB.UI.radiusStep('pen', -1);
+    assert.strictEqual(SB.S.settings.brush.rOut, 0.5, 'never under 0.5');
+    SB.S.settings.advas.r = 6;
+    assert.ok(SB.UI.stepInput('pen', 'a')); SB.UI.radiusStep('pen', 1); assert.strictEqual(SB.S.settings.advas.r, 6.5, 'a: the advas brush radius');
+    assert.deepStrictEqual(boxes.toolbar.kids[1].kids.map(cell).slice(9), ['advas 6.5', 'advas 6.5', 'STEP · advas']);
+    assert.ok(SB.UI.stepInput('pen', 'P')); assert.strictEqual(SB.S.settings.barSteps.target, 'p');
+    // select and auto viewport scroll
+    const calls = []; const realAuto = SB.Features.autovp; SB.Features.autovp = (...a) => calls.push(a);
+    try { boxes.toolbar.kids[1].kids[3].attrs.onclick({ stopPropagation() {} }); } finally { SB.Features.autovp = realAuto; }
+    assert.deepStrictEqual(calls, [['scroll', 1, 0]]);
+    boxes.toolbar.kids[1].kids[0].attrs.onclick({ stopPropagation() {} }); assert.strictEqual(SB.S.tool, 'select');
+    SB.S.settings.barOpen = false; SB.UI.bars();
     SB.S.settings.variant = 'dedicated'; // the menu is the side screen: no menu toggle on the bar
     SB.UI.bars();
     assert.deepStrictEqual(stray(boxes.leftbar.kids), []);

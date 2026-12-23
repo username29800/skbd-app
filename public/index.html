@@ -81,8 +81,14 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
 #leftbar button .ic, #toolbar button .ic { font-size: 19px; line-height: 1.1; }
 #leftbar button .lb, #toolbar button .lb { font-size: 10px; line-height: 1.15; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #leftbar .sep { height: 1px; background: var(--line); margin: 2px 4px; flex: none; }
-#toolbar { display: flex; gap: 6px; padding: 6px; background: var(--panel); border-top: 1px solid var(--line); }
-#toolbar button { flex: 1; min-width: 0; }
+#toolbar { display: flex; flex-direction: column; gap: 6px; padding: 6px; background: var(--panel); border-top: 1px solid var(--line); }
+#toolbar .tbrow { display: flex; gap: 6px; }
+#toolbar .tbrow button { flex: 1; min-width: 0; }
+#toolbar .tbx { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; }
+#toolbar .tbx button { min-width: 0; min-height: 44px; }
+#toolbar .stepcell { display: flex; flex-direction: column; align-items: stretch; justify-content: center; gap: 1px; min-width: 0; padding: 2px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel2); }
+#toolbar .stepcell .lb { font-size: 10px; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
+#toolbar .stepIn { width: 100%; min-width: 0; box-sizing: border-box; text-align: center; font-size: 15px; padding: 3px 2px; }
 #quiver { display: flex; gap: 6px; padding: 6px; background: var(--panel); border-top: 1px solid var(--line); }
 #quiver .cur { flex: 1; }
 #quiverPanel { position: absolute; left: 8px; right: 8px; bottom: 6px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 8px; display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; box-shadow: 0 6px 24px rgba(0,0,0,.18); z-index: 12; }
@@ -4156,7 +4162,9 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
   /* the screen-edge bars: on the left, a vertical menu button bar (menu home, back, then each top-level group); the menu
      it picks opens as a vertical panel right beside it (the menu panel, or the side screen in local-cached / dedicated,
      which sits there too); along the bottom, a horizontal tool bar for the tools used most:
-     draw, erase, the advas brush (advas canvases only), open segObj and the virtual segment toggle */
+     draw, erase, the advas brush (advas canvases only), open segObj and the virtual segment toggle; its last button
+     (펼치기) unfolds a 6 x 2 grid under it: select / unselect, the auto viewport scroll (four ways), the eraser radius
+     - / + / STEP and the pen or advas brush radius - / + / STEP (a number; p or a picks the pen or the advas brush) */
   UI.openGroup = function (id) {
     current(); const top = M.stack[0], g = itemsOf(top).find(x => x.id === id); if (!g) return; // the top-level groups, from any depth
     const pop = container().id === 'menuPop', open = pop && !document.getElementById('menuPop').classList.contains('hidden');
@@ -4165,8 +4173,49 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
     if (pop) UI.toggleMenu(true); else UI.refresh();
   };
   const barBtn = (icon, label, on, fn, title, off) => h('button', { class: on ? 'on' : '', title: title || label, disabled: off ? true : null, onclick: e => { e.stopPropagation(); fn(); } }, h('span', { class: 'ic' }, icon), h('span', { class: 'lb' }, label));
+  /* the unfolded bar's radius buttons: a step for each (the STEP fields), and which radius the pen buttons change */
+  const steps = () => Object.assign({ erase: 1, pen: 1, target: 'p' }, st().barSteps || {});
+  const clampR = v => Math.min(400, Math.max(0.5, Math.round(v * 100) / 100));
+  /** what: 'erase' or 'pen'; dir: +1 or -1. The outer radius moves by the step (an inner radius never past it) */
+  UI.radiusStep = function (what, dir) {
+    const s = steps(), d = dir * (what === 'erase' ? s.erase : s.pen);
+    const ring = o => { o.rOut = clampR((+o.rOut || 0) + d); if (+o.rIn > o.rOut) o.rIn = o.rOut; };
+    if (what === 'erase') ring(st().eraser);
+    else if (s.target === 'a') st().advas.r = SB.Acosmosu ? SB.Acosmosu.clampR((+st().advas.r || 0) + d) : Math.max(0.01, Math.round(((+st().advas.r || 0) + d) * 100) / 100);
+    else ring(st().brush);
+    save(); UI.bars();
+  };
+  /** a STEP field's text: a number (> 0) is the step; in the pen field, p or a picks the pen or the advas brush */
+  UI.stepInput = function (what, text) {
+    const s = steps(), t = String(text == null ? '' : text).trim();
+    if (what === 'pen' && /^[pa]$/i.test(t)) s.target = t.toLowerCase();
+    else { const v = parseFloat(t); if (!(isFinite(v) && v > 0) || !/^[+]?[\d.]+$/.test(t)) return false; s[what] = Math.round(v * 100) / 100; }
+    st().barSteps = s; save(); UI.bars();
+    return true;
+  };
+  function moreGrid() {
+    const s = steps(), pen = s.target === 'a' ? ['advas', st().advas.r] : [_t('펜'), st().brush.rOut];
+    const stepIn = (what, title) => {
+      const i = h('input', { class: 'stepIn', inputmode: 'text', placeholder: 'STEP', title, value: String(s[what]) });
+      i.addEventListener('change', () => { if (!UI.stepInput(what, i.value)) { toast(what === 'pen' ? _t('STEP은 0보다 큰 수, 또는 p(펜)나 a(advas 브러시)입니다') : _t('STEP은 0보다 큰 수입니다')); i.value = String(steps()[what]); } });
+      i.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); i.blur(); } });
+      return h('label', { class: 'stepcell' }, h('span', { class: 'lb' }, what === 'pen' ? 'STEP · ' + pen[0] : 'STEP · ' + _t('지우개')), i);
+    };
+    const vp = (icon, label, dx, dy) => barBtn(icon, label, false, () => F().autovp('scroll', dx, dy), _t('auto viewport {0}', label));
+    return h('div', { class: 'tbx' },
+      barBtn('☝', 'select', S.tool === 'select' && !S.pick, () => { Tools.set('select'); UI.used(Tools.AREA.select, 'select'); }, _t('세그먼트 선택')),
+      barBtn('✕', 'unselect', false, () => App.unselect(), _t('선택 해제')),
+      vp('←', _t('왼쪽'), -1, 0), vp('→', _t('오른쪽'), 1, 0), vp('↑', _t('위'), 0, -1), vp('↓', _t('아래'), 0, 1),
+      barBtn('−', _t('지우개 {0}', st().eraser.rOut), false, () => UI.radiusStep('erase', -1), _t('지우개 반지름을 STEP만큼 줄입니다')),
+      barBtn('+', _t('지우개 {0}', st().eraser.rOut), false, () => UI.radiusStep('erase', 1), _t('지우개 반지름을 STEP만큼 늘립니다')),
+      stepIn('erase', _t('지우개 반지름 STEP (숫자)')),
+      barBtn('−', pen[0] + ' ' + pen[1], false, () => UI.radiusStep('pen', -1), _t('{0} 반지름을 STEP만큼 줄입니다', pen[0])),
+      barBtn('+', pen[0] + ' ' + pen[1], false, () => UI.radiusStep('pen', 1), _t('{0} 반지름을 STEP만큼 늘립니다', pen[0])),
+      stepIn('pen', _t('펜/advas 브러시 반지름 STEP: 숫자, 또는 p(펜) / a(advas 브러시)로 대상 바꾸기')));
+  }
   UI.bars = function () {
     const left = document.getElementById('leftbar'), bottom = document.getElementById('toolbar');
+    const ae = document.activeElement, typing = !!(ae && ae.classList && ae.classList.contains && ae.classList.contains('stepIn'));
     if (left) {
       current(); const top = M.stack[0], pop = container().id === 'menuPop', open = !pop || !document.getElementById('menuPop').classList.contains('hidden');
       fill(left,
@@ -4179,14 +4228,17 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
         h('div', { class: 'sep' }),
         itemsOf(top).filter(x => x.kind === 'sub').map(g => barBtn(g.icon || '•', g.label, open && M.stack[1] && M.stack[1].id === g.id, () => UI.openGroup(g.id))));
     }
-    if (bottom) {
+    if (bottom && !typing) { // (not while a STEP field is being typed in: redrawing would drop it)
       const t = id => () => { Tools.set(id); UI.used(Tools.AREA[id], id); };
-      fill(bottom,
+      const more = !!st().barOpen;
+      fill(bottom, h('div', { class: 'tbrow' },
         barBtn('✎', _t('그리기'), S.tool === 'draw' && !S.pick, t('draw')),
         barBtn('⌫', _t('지우개'), S.tool === 'erase' && !S.pick, t('erase')),
         advas() ? barBtn('🖌', _t('advas 브러시'), S.tool === 'brush' && !S.pick, t('brush')) : null,
         barBtn('👁', _t('segObj 열기'), !!st().objMode, () => Tools.set('open'), _t('segObj 인터랙티브 모드 켜기/끄기')),
-        barBtn('👻', _t('가상 세그먼트'), !!st().virtualMode, () => { st().virtualMode = !st().virtualMode; App.save(); UI.refresh(); toast(st().virtualMode ? _t('가상 세그먼트로 그립니다') : _t('일반 세그먼트로 그립니다')); }, _t('가상 세그먼트로 그리기 켜기/끄기')));
+        barBtn('👻', _t('가상 세그먼트'), !!st().virtualMode, () => { st().virtualMode = !st().virtualMode; App.save(); UI.refresh(); toast(st().virtualMode ? _t('가상 세그먼트로 그립니다') : _t('일반 세그먼트로 그립니다')); }, _t('가상 세그먼트로 그리기 켜기/끄기')),
+        barBtn(more ? '▴' : '▾', more ? _t('접기') : _t('펼치기'), more, () => { st().barOpen = !st().barOpen; App.save(); UI.bars(); }, _t('아래로 펼치기: 추가 버튼 6열 2행'))),
+        more ? moreGrid() : null);
     }
   };
   UI.quiver = function () {
