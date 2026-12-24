@@ -1977,6 +1977,8 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
   const cellW = ch => ch === '\t' ? TAB : WIDE.test(ch) ? 2 : 1;
   const cells = s => { let n = 0; for (const ch of String(s)) n += cellW(ch); return n; };
   /** the UTF-16 index of line s whose cell column is nearest to (not past) cell x */
+  /** where each screen row of s starts when s is wrapped at TC cells (broken before the character that would not fit) -> [UTF-16 index] */
+  const wrapAt = (s, TC) => { const out = [0]; let x = 0, i = 0; for (const ch of s) { const w = cellW(ch); if (x + w > TC && x > 0) { out.push(i); x = 0; } x += w; i += ch.length; } return out; };
   function indexAtCell(s, x) { let n = 0, i = 0; for (const ch of s) { const w = cellW(ch); if (n + w > x) break; n += w; i += ch.length; } return i; }
   const nextIdx = (s, i) => i >= s.length ? s.length : i + (/[\ud800-\udbff]/.test(s[i]) && /[\udc00-\udfff]/.test(s[i + 1] || '') ? 2 : 1);
   const prevIdx = (s, i) => i <= 0 ? 0 : i - (/[\udc00-\udfff]/.test(s[i - 1]) && /[\ud800-\udbff]/.test(s[i - 2] || '') ? 2 : 1);
@@ -2154,11 +2156,7 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
        that would not fit; the document, the cursor and hjkl stay on whole lines */
     /** the UTF-16 index each screen row of line l starts at ([0] when not wrapping) */
     wrapStarts(l) {
-      const s = this.lines[l], out = [0];
-      if (!this.wrap) return out;
-      const TC = this.textCols(); let x = 0, i = 0;
-      for (const ch of s) { const w = cellW(ch); if (x + w > TC && x > 0) { out.push(i); x = 0; } x += w; i += ch.length; }
-      return out;
+      return this.wrap ? wrapAt(this.lines[l], this.textCols()) : [0];
     }
     rowsOf(l) { return this.wrapStarts(l).length; }
     /** which screen row of its line the cursor is on -> { k, start } */
@@ -2250,6 +2248,22 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
       w.pos = place(w.anchor.row, w.anchor.col, Wd, Ht, R, C);
     }
     closeWindow() { this.win = null; this.mode = this.dup ? 'dup' : 'nav'; this.menu = null; this.mark = null; this.chain = null; } // a window of duplicate mode goes back to it
+    /**
+     * The window's screen rows -> { rows: [{ k, sub, start, end }] (UTF-16 range of window line k), cur: the cursor's row }.
+     * With line wrapping on (e in navigation) the window's lines wrap as the document's do, at the same width.
+     */
+    winVisualRows() {
+      const w = this.win, rows = [], TC = this.textCols(); let cur = 0;
+      w.lines.forEach((s, k) => {
+        const st = this.wrap ? wrapAt(s, TC) : [0];
+        st.forEach((a, j) => {
+          const end = j + 1 < st.length ? st[j + 1] : s.length;
+          if (k === w.r && w.c >= a && (w.c < end || j + 1 === st.length)) cur = rows.length;
+          rows.push({ k, sub: j, start: a, end });
+        });
+      });
+      return { rows, cur };
+    }
     /** keep the window's cursor in its view */
     winScroll() {
       const w = this.win; if (!w) return;
@@ -6153,7 +6167,7 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
     measure(false);
     const total = model.totalRows || 24, win = model.win && model.mode === 'window' && !model.win.hidden ? model.win : null;
     if (!win) winRows = 0;
-    else winRows = Math.max(winRows, 2, win.lines.length + 1);
+    else winRows = Math.max(winRows, 2, model.winVisualRows().rows.length + 1); // wrapped lines take their rows
     model.view.rows = Math.max(2, total - winRows); // the document scrolls in what the window leaves
     model.view.gutter = String(model.lines.length).length + 1;
     const G = model.view.gutter, lang = Syn.forExt(model.ext);
@@ -6182,10 +6196,12 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
   function dupLine(l) { const d = model.dup; if (!d) return false; if (d.marks && d.marks.some(m => m.l === l)) return true; if (d.src != null && d.dst != null) { const a = Math.min(d.src, d.dst), b = Math.max(d.src, d.dst); return l >= a && l <= b; } return d.src === l || d.dst === l; }
   function windowHtml(win, G) {
     const pad = ' '.repeat(G), lines = [];
-    for (let k = 0; k < winRows - 1; k++) {
-      const s = win.lines[k];
-      if (s == null) { lines.push(`<div class="ln win">${pad}</div>`); continue; }
-      const cur = win.state === 'active' && k === win.r ? win.c : null;
+    const vis = model.winVisualRows();
+    for (let i = 0; i < winRows - 1; i++) {
+      const vr = vis.rows[i];
+      if (!vr) { lines.push(`<div class="ln win">${pad}</div>`); continue; }
+      const s = win.lines[vr.k].slice(vr.start, vr.end);
+      const cur = win.state === 'active' && i === vis.cur ? win.c - vr.start : null;
       const html = cur == null ? esc(s) : esc(s.slice(0, cur)) + imeHtml() + `<span class="cur">${esc(s[cur] || ' ')}</span>` + esc(s.slice(cur + 1));
       lines.push(`<div class="ln win">${pad}${html}</div>`);
     }
@@ -6211,10 +6227,8 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
     const old = el.querySelector('.acl'); if (old) old.remove();
     const a = win && model.suggest(); if (!a) return;
     const box = h('div', { class: 'acl' + (a.inList ? ' in' : ''), title: a.inList ? _t('e 이전 · f 다음 · l 입력 · ⌫ 나가기 · ⏎ 줄바꿈') : _t('⏎ 목록으로 · Shift/Mod+⏎ 줄바꿈') }, a.items.slice(0, 8).map((x, i) => h('div', { class: i === a.i ? 'sel' : '' }, x)));
-    const lineIdx = Array.from(scr.querySelectorAll('.ln.win')).indexOf(scr.querySelectorAll('.ln.win')[win.r]);
-    const rowEl = scr.querySelectorAll('.ln.win')[win.r];
-    if (rowEl) { box.style.top = (rowEl.offsetTop + cell.h) + 'px'; box.style.left = (4 + (G + W.cells(win.lines[win.r].slice(0, win.c))) * cell.w) + 'px'; }
-    void lineIdx;
+    const vis = model.winVisualRows(), vr = vis.rows[vis.cur], rowEl = scr.querySelectorAll('.ln.win')[vis.cur];
+    if (rowEl && vr) { box.style.top = (rowEl.offsetTop + cell.h) + 'px'; box.style.left = (4 + (G + W.cells(win.lines[win.r].slice(vr.start, win.c))) * cell.w) + 'px'; }
     scr.append(box);
   }
   /* The snippet menu (Shift+D in standby) as a box joined to the window: under its status line, or over its first row

@@ -58,7 +58,7 @@
     measure(false);
     const total = model.totalRows || 24, win = model.win && model.mode === 'window' && !model.win.hidden ? model.win : null;
     if (!win) winRows = 0;
-    else winRows = Math.max(winRows, 2, win.lines.length + 1);
+    else winRows = Math.max(winRows, 2, model.winVisualRows().rows.length + 1); // wrapped lines take their rows
     model.view.rows = Math.max(2, total - winRows); // the document scrolls in what the window leaves
     model.view.gutter = String(model.lines.length).length + 1;
     const G = model.view.gutter, lang = Syn.forExt(model.ext);
@@ -87,10 +87,12 @@
   function dupLine(l) { const d = model.dup; if (!d) return false; if (d.marks && d.marks.some(m => m.l === l)) return true; if (d.src != null && d.dst != null) { const a = Math.min(d.src, d.dst), b = Math.max(d.src, d.dst); return l >= a && l <= b; } return d.src === l || d.dst === l; }
   function windowHtml(win, G) {
     const pad = ' '.repeat(G), lines = [];
-    for (let k = 0; k < winRows - 1; k++) {
-      const s = win.lines[k];
-      if (s == null) { lines.push(`<div class="ln win">${pad}</div>`); continue; }
-      const cur = win.state === 'active' && k === win.r ? win.c : null;
+    const vis = model.winVisualRows();
+    for (let i = 0; i < winRows - 1; i++) {
+      const vr = vis.rows[i];
+      if (!vr) { lines.push(`<div class="ln win">${pad}</div>`); continue; }
+      const s = win.lines[vr.k].slice(vr.start, vr.end);
+      const cur = win.state === 'active' && i === vis.cur ? win.c - vr.start : null;
       const html = cur == null ? esc(s) : esc(s.slice(0, cur)) + imeHtml() + `<span class="cur">${esc(s[cur] || ' ')}</span>` + esc(s.slice(cur + 1));
       lines.push(`<div class="ln win">${pad}${html}</div>`);
     }
@@ -116,10 +118,8 @@
     const old = el.querySelector('.acl'); if (old) old.remove();
     const a = win && model.suggest(); if (!a) return;
     const box = h('div', { class: 'acl' + (a.inList ? ' in' : ''), title: a.inList ? _t('e 이전 · f 다음 · l 입력 · ⌫ 나가기 · ⏎ 줄바꿈') : _t('⏎ 목록으로 · Shift/Mod+⏎ 줄바꿈') }, a.items.slice(0, 8).map((x, i) => h('div', { class: i === a.i ? 'sel' : '' }, x)));
-    const lineIdx = Array.from(scr.querySelectorAll('.ln.win')).indexOf(scr.querySelectorAll('.ln.win')[win.r]);
-    const rowEl = scr.querySelectorAll('.ln.win')[win.r];
-    if (rowEl) { box.style.top = (rowEl.offsetTop + cell.h) + 'px'; box.style.left = (4 + (G + W.cells(win.lines[win.r].slice(0, win.c))) * cell.w) + 'px'; }
-    void lineIdx;
+    const vis = model.winVisualRows(), vr = vis.rows[vis.cur], rowEl = scr.querySelectorAll('.ln.win')[vis.cur];
+    if (rowEl && vr) { box.style.top = (rowEl.offsetTop + cell.h) + 'px'; box.style.left = (4 + (G + W.cells(win.lines[win.r].slice(vr.start, win.c))) * cell.w) + 'px'; }
     scr.append(box);
   }
   /* The snippet menu (Shift+D in standby) as a box joined to the window: under its status line, or over its first row

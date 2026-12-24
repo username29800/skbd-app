@@ -99,4 +99,23 @@ test('navigation r: the repeat count prompt starts empty; the number typed repea
   assert.strictEqual(m.cur.l, 4, 'Enter on the empty prompt moves nothing');
 });
 
+test('line wrapping (e in navigation) holds in the window too: its lines wrap at the document\'s width', () => {
+  const m = new W.Model('a', { history: [], wrap: true });
+  m.view.cols = m.view.gutter + 10;
+  m.key('w', {}); type(m, 'abcdefghijklmnopqrstuvwxy');
+  let v = m.winVisualRows();
+  assert.deepStrictEqual(v.rows.map(r => [r.k, r.start, r.end]), [[0, 0, 10], [0, 10, 20], [0, 20, 25]]);
+  assert.strictEqual(v.cur, 2, 'the cursor at the end: the last row');
+  m.key('Home', {}); assert.strictEqual(m.winVisualRows().cur, 0);
+  for (let i = 0; i < 10; i++) m.key('ArrowRight', {});
+  assert.strictEqual(m.winVisualRows().cur, 1, 'at a break the cursor is on the next row');
+  m.key('End', {}); m.key('Enter', {}); type(m, '가나다라마바'); // wide characters: two cells each
+  v = m.winVisualRows();
+  assert.deepStrictEqual(v.rows.slice(3).map(r => [r.k, r.start, r.end]), [[1, 0, 5], [1, 5, 6]]);
+  assert.strictEqual(v.cur, 4);
+  m.toggleWrap(); // off: one row a line, as before
+  assert.deepStrictEqual(m.winVisualRows().rows.map(r => r.k), [0, 1]);
+  assert.strictEqual(m.mode, 'window', 'still in the window');
+});
+
 run(__filename);
