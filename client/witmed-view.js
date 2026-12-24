@@ -106,7 +106,7 @@
   /** the completion's keys on the window's status line, while there is a list */
   function acHint() {
     const a = model.win && model.win.state === 'active' && model.suggest(); if (!a) return '';
-    return a.inList ? ' · ' + _t('목록: e 이전 · f 다음 · l 입력 · ⌫ 나가기 · ⏎ 줄바꿈') : ' · ' + _t('⏎ 자동완성 목록');
+    return a.inList ? ' · ' + _t('목록: e/p 이전 · f/k 다음 · l 입력 · ⌫ 나가기 · ⏎ 줄바꿈') : ' · ' + _t('⏎ 자동완성 목록');
   }
   function statusText() {
     if (model.prompt && !(model.win && model.mode === 'window' && !model.win.hidden)) { const p = model.prompt; return `${p.label}: ${p.value.slice(0, p.caret)}${imeText}▏${p.value.slice(p.caret)}`; }
@@ -117,7 +117,7 @@
   function drawSuggestions(win, G) {
     const old = el.querySelector('.acl'); if (old) old.remove();
     const a = win && model.suggest(); if (!a) return;
-    const box = h('div', { class: 'acl' + (a.inList ? ' in' : ''), title: a.inList ? _t('e 이전 · f 다음 · l 입력 · ⌫ 나가기 · ⏎ 줄바꿈') : _t('⏎ 목록으로 · Shift/Mod+⏎ 줄바꿈') }, a.items.slice(0, 8).map((x, i) => h('div', { class: i === a.i ? 'sel' : '' }, x)));
+    const box = h('div', { class: 'acl' + (a.inList ? ' in' : ''), title: a.inList ? _t('e/p 이전 · f/k 다음 · l 입력 · ⌫ 나가기 · ⏎ 줄바꿈') : _t('⏎ 목록으로 · Shift/Mod+⏎ 줄바꿈') }, a.items.slice(0, 8).map((x, i) => h('div', { class: i === a.i ? 'sel' : '' }, x)));
     const vis = model.winVisualRows(), vr = vis.rows[vis.cur], rowEl = scr.querySelectorAll('.ln.win')[vis.cur];
     if (rowEl && vr) { box.style.top = (rowEl.offsetTop + cell.h) + 'px'; box.style.left = (4 + (G + W.cells(win.lines[win.r].slice(vr.start, win.c))) * cell.w) + 'px'; }
     scr.append(box);
