@@ -434,8 +434,8 @@
         B('S', 'Shift+S', '저장')].concat(files, moves(false));
     }
     /* ---------- the prompt on the window's top row ---------- */
-    /** ask for a line of text -> Promise<string | null> (null: Esc). Every prompt starts empty (what is there now can go in
-     *  the label). opts.complete: candidates for Tab */
+    /** ask for a line of text -> Promise<string | null> (null: Esc). A prompt starts empty unless the spec gives it a
+     *  default (only the file name of S: the opened file's). opts.complete: candidates for Tab */
     ask(label, value, opts) {
       if (this.prompt) this.prompt.resolve(null);
       return new Promise(resolve => {
@@ -895,7 +895,7 @@
     }
     /** c: the window's size and escape pattern again */
     async configure() {
-      const v = await this.ask(_t('창 크기와 이스케이프 패턴 (가로x세로 패턴, 지금: {0})', fmtSettings(this.settings)), '');
+      const v = await this.ask(_t('창 크기와 이스케이프 패턴 (가로x세로 패턴)'), '');
       if (v == null) return true;
       const s = parseSettings(v, this.settings);
       if (!s) this.msg = _t('설정 형식: 40x8 .'); else this.applySettings(s);
@@ -908,7 +908,7 @@
      * the wspc entry); another name asks for the path (a folder, no name; Tab completes) and saves a new file there.
      */
     async save() {
-      const v = await this.ask(this.fullName() ? _t('파일 이름 (지금: {0})', this.fullName()) : _t('파일 이름'), '');
+      const v = await this.ask(_t('파일 이름'), this.fullName()) // the spec's one default: the opened file's name;
       if (v == null) return true;
       const nm = v.trim(); if (!nm) { this.msg = _t('파일 이름을 입력하세요'); return true; }
       const text = this.getText();
@@ -920,7 +920,7 @@
       }
       const dot = nm.lastIndexOf('.'), name = dot > 0 ? nm.slice(0, dot) : nm, ext = dot > 0 ? nm.slice(dot + 1).toLowerCase() : this.ext;
       const dirs = this.host.folders ? (await this.host.folders()) || [] : [];
-      const dir = await this.ask(_t('저장할 경로 (Tab 완성, 지금: {0})', this.host.here ? this.host.here() : '/'), '', { complete: dirs });
+      const dir = await this.ask(_t('저장할 경로 (Tab 완성)'), '', { complete: dirs });
       if (dir == null) return true;
       try {
         const r = this.host.saveAs ? await this.host.saveAs(name, ext, text, normPath(dir)) : null;

@@ -118,7 +118,7 @@ test('line wrapping (e in navigation) holds in the window too: its lines wrap at
   assert.strictEqual(m.mode, 'window', 'still in the window');
 });
 
-test('every prompt of witmed starts empty (what is there now goes in the label)', async () => {
+test('witmed\'s prompts start empty, but the file name of S, which the spec fills with the opened file\'s', async () => {
   const saved = [];
   const m = new W.Model('one\ntwo', { history: [], name: 'a', ext: 'txt', eid: 'seg', host: { commit: async text => { saved.push(text); return { version: 2 }; }, here: () => '/docs', folders: async () => ['/docs'] } });
   // navigation r
@@ -126,14 +126,14 @@ test('every prompt of witmed starts empty (what is there now goes in the label)'
   // standby: b (K), c (size and pattern), Shift+S (file name, then a new name's folder)
   m.key('w', {}); type(m, 'x'); m.key('Enter', {}); type(m, m.win.esc); m.key('Enter', {}); assert.strictEqual(m.win.state, 'standby');
   p = m.key('b', {}); assert.strictEqual(m.prompt.value, ''); m.key('Escape', {}); await p;
-  p = m.key('c', {}); assert.strictEqual(m.prompt.value, ''); assert.ok(m.prompt.label.includes('지금: '), m.prompt.label); m.key('Escape', {}); await p;
+  p = m.key('c', {}); assert.strictEqual(m.prompt.value, ''); assert.ok(!m.prompt.label.includes('지금'), 'no value shown'); m.key('Escape', {}); await p;
   m.key('i', {}); // the window's text into the document, so there is a change to save
   m.key('w', {}); type(m, m.win.esc); m.key('Enter', {});
-  p = m.key('S', {}); assert.strictEqual(m.prompt.value, ''); assert.ok(m.prompt.label.includes('a.txt'));
-  m.key('Enter', {}); await p; assert.strictEqual(saved.length, 0, 'an empty name saves nothing'); assert.ok(m.msg);
-  p = m.key('S', {}); type(m, 'b.txt'); m.key('Enter', {});
+  p = m.key('S', {}); assert.strictEqual(m.prompt.value, 'a.txt', 'the spec\'s default: the opened file\'s name');
+  m.key('Enter', {}); await p; assert.strictEqual(saved.length, 1, 'Enter saves the same file');
+  p = m.key('S', {}); for (let i = 0; i < 5; i++) m.key('Backspace', {}); type(m, 'b.txt'); m.key('Enter', {});
   await new Promise(r => setTimeout(r, 0));
-  assert.strictEqual(m.prompt.value, '', 'the folder prompt starts empty too'); assert.ok(m.prompt.label.includes('/docs'));
+  assert.strictEqual(m.prompt.value, '', 'the folder prompt starts empty'); assert.ok(!m.prompt.label.includes('/docs'));
   m.key('Escape', {}); await p;
 });
 
