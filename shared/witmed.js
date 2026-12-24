@@ -370,29 +370,54 @@
     noteTyped() { const w = this.win, s = w.lines[w.r].slice(0, w.c); if (WORD_END.test(s)) return; const m = WORDS_LAST.exec(s); if (m) this.noteWord(m[1]); }
     /* ---------- the key button bar ---------- */
     /**
-     * The buttons for the state -> [{ key, label, mods? } | { action: 'shift' | 'input', on }]. shift: the bar's one-shot Shift is
-     * on (standby: the capitals, e.g. Shift+D, Shift+S, Shift+Q / N / O). The active window and a prompt share the editing
-     * keys (Mod+Enter: Ctrl); the snippet menu (not in the spec's list) gets what it needs to finish: ↑ ↓ Enter x Esc.
+     * The buttons for the state: every key that does something now, labelled "key : what it does"
+     * -> [{ key, label, mods? } | { action: 'input' }]. Keys that only show a hint are left out (q / n / o in standby, Esc
+     * outside the list). The text field toggle ('input') comes first wherever text is typed.
      */
-    barKeys(shift) {
-      const K = k => ({ key: k, label: k }), S = (key, label) => ({ key, label });
-      const moves = ['h', 'j', 'k', 'l', '0', '-'].map(K);
-      const edit = [{ action: 'input' }, S('Tab', 'Tab'), S('Enter', '⏎'), { key: 'Enter', label: 'Mod+⏎', mods: { ctrl: true } }, S('Backspace', '⌫'), S('Escape', 'Esc'),
-        S('ArrowLeft', '←'), S('ArrowUp', '↑'), S('ArrowDown', '↓'), S('ArrowRight', '→'), { key: 'a', label: 'Ctrl+A', mods: { ctrl: true } }, { key: 'e', label: 'Ctrl+E', mods: { ctrl: true } }];
-      if (this.prompt) return edit;
-      if (this.menu) return [S('k', '↑'), S('j', '↓'), S('Enter', '⏎'), K('x'), S('Escape', 'Esc')];
-      if (this.mode === 'nav') return ['w', 'e', 'r', 'd', 'm', 'u'].map(K).concat([S('U', 'Shift+U')], moves);
-      if (this.mode === 'del') return [K('x'), K('d'), K('q'), S('Enter', '⏎')].concat(moves);
-      if (this.mode === 'dup') return ['r', 's', 'd', 'w', 'q'].map(K).concat(moves);
+    barKeys() {
+      const B = (key, name, what, mods) => Object.assign({ key, label: `${name} : ${_t(what)}` }, mods ? { mods } : {});
+      const moves = vi => (vi ? [B('h', 'h', '왼쪽'), B('j', 'j', '아래'), B('k', 'k', '위'), B('l', 'l', '오른쪽')] : []).concat([
+        B('0', '0', '줄 처음'), B('-', '-', '줄 끝'), B('ArrowLeft', '←', '왼쪽'), B('ArrowDown', '↓', '아래'), B('ArrowUp', '↑', '위'), B('ArrowRight', '→', '오른쪽'),
+        B('Home', 'Home', '줄 처음'), B('End', 'End', '줄 끝'), B('PageUp', 'PgUp', '한 화면 위'), B('PageDown', 'PgDn', '한 화면 아래')]);
+      const files = [B('O', 'Shift+O', '파일 열기'), B('N', 'Shift+N', '새 파일'), B('Q', 'Shift+Q', '종료')];
+      if (this.prompt) {
+        const p = this.prompt;
+        return [{ action: 'input' }, B('Enter', 'Enter', '확인'), B('Enter', 'Ctrl+Enter', '확인', { ctrl: true }), B('Escape', 'Esc', '취소')]
+          .concat(p.complete ? [B('Tab', 'Tab', '자동 완성')] : [])
+          .concat([B('Backspace', 'Backspace', '앞 글자 지우기'), B('Delete', 'Delete', '뒤 글자 지우기'), B('ArrowLeft', '←', '왼쪽'), B('ArrowRight', '→', '오른쪽'),
+            B('Home', 'Home', '처음'), B('End', 'End', '끝'), B('a', 'Ctrl+A', '처음', { ctrl: true }), B('e', 'Ctrl+E', '끝', { ctrl: true })]);
+      }
+      if (this.menu) {
+        if (this.menu.view) return [B('Escape', 'Esc', '보기 닫기')];
+        const any = this.menu.items.length;
+        return (any ? [B('j', 'j', '아래'), B('ArrowDown', '↓', '아래'), B('k', 'k', '위'), B('ArrowUp', '↑', '위'), B('Enter', 'Enter', '보기'), B('v', 'v', '보기'),
+          B('x', 'x', '삭제'), B('Delete', 'Delete', '삭제')] : []).concat([B('q', 'q', '닫기'), B('Escape', 'Esc', '닫기')]);
+      }
+      if (this.mode === 'nav') {
+        return [B('w', 'w', '창 열기'), B('d', 'd', '삭제 모드'), B('m', 'm', '복제 모드'), B('u', 'u', '실행 취소'), B('U', 'Shift+U', '다시 실행'), B('e', 'e', '줄바꿈 보기'),
+          B('r', 'r', '이동 반복')].concat(moves(true), files,
+          this.host.theme ? [B('t', 't', '테마')] : [], this.host.dark ? [B('T', 'Shift+T', '어두운 테마')] : [], this.host.help ? [B('?', '?', '도움말')] : []);
+      }
+      if (this.mode === 'del') return [B('x', 'x', '줄 표시'), B('d', 'd', '줄 표시'), B('Enter', 'Enter', '표시한 줄 삭제'), B('q', 'q', '취소'), B('Escape', 'Esc', '취소')].concat(moves(true));
+      if (this.mode === 'dup') return [B('r', 'r', '커서 마커'), B('s', 's', 'src 줄'), B('d', 'd', 'dst 줄'), B('w', 'w', '창 열기'), B('q', 'q', '탐색 모드')].concat(moves(true));
       const w = this.win;
       if (w.state === 'active') {
         const ac = this.suggest();
-        if (ac && ac.inList) return [S('d', _t('d 이전')), S('f', _t('f 다음')), S('l', _t('l 입력')), S('Backspace', _t('⌫ 나가기')), S('Enter', _t('⏎ 줄바꿈')), S('Escape', 'Esc')];
-        const enter = ac ? S('Enter', _t('⏎ 목록')) : S('Enter', '⏎');
-        return [edit[0], edit[1], enter, { key: 'Enter', label: 'Shift+⏎', mods: { shift: true } }].concat(edit.slice(3));
+        const newline = [B('Enter', 'Shift+Enter', '줄바꿈', { shift: true }), B('Enter', 'Ctrl+Enter', '줄바꿈', { ctrl: true })];
+        const ctrl = [B('p', 'Ctrl+P', '위 줄', { ctrl: true }), B('n', 'Ctrl+N', '아래 줄', { ctrl: true }), B('b', 'Ctrl+B', '왼쪽', { ctrl: true }), B('f', 'Ctrl+F', '오른쪽', { ctrl: true }),
+          B('a', 'Ctrl+A', '줄 처음', { ctrl: true }), B('e', 'Ctrl+E', '줄 끝', { ctrl: true })];
+        if (ac && ac.inList) return [B('d', 'd', '이전 항목'), B('f', 'f', '다음 항목'), B('l', 'l', '고른 단어 입력'), B('Backspace', 'Backspace', '목록 나가기'), B('Enter', 'Enter', '목록 나가며 줄바꿈'),
+          B('Escape', 'Esc', '목록 숨기기')].concat(newline, ctrl);
+        const atEsc = w.lines[w.r] === w.esc;
+        const enter = atEsc ? B('Enter', 'Enter', '대기 상태로') : ac ? B('Enter', 'Enter', '자동완성 목록') : B('Enter', 'Enter', '줄바꿈');
+        return [{ action: 'input' }, enter].concat(newline, ac ? [B('Escape', 'Esc', '목록 숨기기')] : [], [B('Tab', 'Tab', '들여쓰기'), B('Backspace', 'Backspace', '앞 글자 지우기'),
+          B('Delete', 'Delete', '뒤 글자 지우기'), B('ArrowLeft', '←', '왼쪽'), B('ArrowRight', '→', '오른쪽'), B('ArrowUp', '↑', '위 줄'), B('ArrowDown', '↓', '아래 줄'),
+          B('Home', 'Home', '줄 처음'), B('End', 'End', '줄 끝')], ctrl);
       }
-      if (w.hidden) return [K('f'), S('F', 'Shift+F')].concat(moves);
-      return ['i', 'a', 'f', 'r', 'b', 'd', 's', 'p', 'e', 'c', 'l', 'q', 'n', 'o'].map(k => K(shift ? k.toUpperCase() : k)).concat([{ action: 'shift', on: !!shift }]);
+      if (w.hidden) return [B('f', 'f', '다음 찾기'), B('F', 'Shift+F', '창 다시 보기'), B('Escape', 'Esc', '창 다시 보기')].concat(moves(true));
+      return [B('i', 'i', '커서에 넣기'), B('a', 'a', '줄 끝에 넣기'), B('e', 'e', '입력 상태로'), B('f', 'f', '단어 찾기'), B('r', 'r', '줄 가져오기'), B('b', 'b', '글자 K개 가져오기'),
+        B('d', 'd', '창 버리기'), B('s', 's', '스니펫 저장'), B('l', 'l', '스니펫으로 바꾸기'), B('p', 'p', '스니펫 덧붙이기'), B('c', 'c', '창 설정'), B('D', 'Shift+D', '스니펫 메뉴'),
+        B('S', 'Shift+S', '저장')].concat(files, moves(false));
     }
     /* ---------- the prompt on the window's top row ---------- */
     /** ask for a line of text -> Promise<string | null> (null: Esc). opts.complete: candidates for Tab */
@@ -729,7 +754,7 @@
         case 'O': return this.openAsk();
         case 'N': return this.newAsk();
         case 'Q': return this.quitAsk();
-        case 'q': case 'n': case 'o': this.msg = _t('Shift+Q 종료 · Shift+N 새 파일 · Shift+O 파일 열기 (버튼 바: Shift 다음 q · n · o)'); return true;
+        case 'q': case 'n': case 'o': this.msg = _t('Shift+Q 종료 · Shift+N 새 파일 · Shift+O 파일 열기'); return true;
         case 'Escape': this.msg = _t('대기 상태: i a f r b d s l p e c · Shift+D Shift+S Shift+O Shift+N Shift+Q'); return true;
       }
       return false;

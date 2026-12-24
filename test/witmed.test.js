@@ -51,15 +51,41 @@ test('completion: Shift+Enter and Mod+Enter break the line past the completion; 
 
 test('completion: the key button bar follows the list', () => {
   const m = open('alphabet');
-  const labels = () => m.barKeys(false).map(k => k.label || k.action);
+  const labels = () => m.barKeys().map(k => k.label || k.action);
   type(m, 'zz');
-  assert.ok(labels().includes('⏎') && labels().includes('Shift+⏎') && labels().includes('Mod+⏎'));
+  assert.ok(labels().includes('Enter : 줄바꿈') && labels().includes('Shift+Enter : 줄바꿈') && labels().includes('Ctrl+Enter : 줄바꿈'));
   m.key('Backspace', {}); m.key('Backspace', {}); type(m, 'al');
-  assert.ok(labels().includes('⏎ 목록'), 'with suggestions Enter reads as going into the list');
+  assert.ok(labels().includes('Enter : 자동완성 목록'), 'with suggestions Enter reads as going into the list');
+  assert.ok(labels().includes('Esc : 목록 숨기기'));
   m.key('Enter', {});
-  assert.deepStrictEqual(labels(), ['d 이전', 'f 다음', 'l 입력', '⌫ 나가기', '⏎ 줄바꿈', 'Esc']);
-  const l = m.barKeys(false).find(k => k.key === 'l'); m.key(l.key, l.mods || {});
+  assert.deepStrictEqual(labels().slice(0, 6), ['d : 이전 항목', 'f : 다음 항목', 'l : 고른 단어 입력', 'Backspace : 목록 나가기', 'Enter : 목록 나가며 줄바꿈', 'Esc : 목록 숨기기']);
+  const l = m.barKeys().find(k => k.key === 'l'); m.key(l.key, l.mods || {});
   assert.strictEqual(line(m), 'alphabet');
+});
+
+test('the key button bar: every state shows its keys as "key : what it does", and every one of them is taken', () => {
+  const states = {
+    nav: () => new W.Model('one\ntwo', { history: [], host: { help() {} } }),
+    del: () => { const m = new W.Model('one\ntwo', { history: [] }); m.key('d', {}); return m; },
+    dup: () => { const m = new W.Model('one\ntwo', { history: [] }); m.key('m', {}); return m; },
+    active: () => { const m = open('one two'); type(m, 'x'); return m; },
+    activeAtEscape: () => { const m = open('one'); type(m, m.win.esc); return m; },
+    list: () => { const m = open('alpha alpha'); type(m, 'al'); m.key('Enter', {}); return m; },
+    standby: () => { const m = open('one'); type(m, 'x'); m.key('Enter', {}); type(m, m.win.esc); m.key('Enter', {}); assert.strictEqual(m.win.state, 'standby'); return m; },
+    search: () => { const m = open('one one'); type(m, 'one'); m.key('Enter', {}); type(m, m.win.esc); m.key('Enter', {}); m.key('f', {}); assert.ok(m.win.hidden); return m; },
+    prompt: () => { const m = new W.Model('one', { history: [] }); m.key('r', {}); m.key('j', {}); m.key('r', {}); assert.ok(m.prompt); return m; },
+  };
+  for (const [name, make] of Object.entries(states)) {
+    const keys = make().barKeys().filter(k => !k.action);
+    assert.ok(keys.length > 3, name);
+    for (const k of keys) {
+      assert.match(k.label, /^\S+ : \S.*$/, name + ': ' + k.label);
+      const r = make().key(k.key, k.mods || {});
+      assert.ok(r, name + ': ' + k.label + ' is taken');
+    }
+  }
+  assert.ok(states.activeAtEscape().barKeys().some(k => k.label === 'Enter : 대기 상태로'));
+  assert.ok(!states.nav().barKeys().some(k => k.key === 't'), 'no theme key without a theme to switch');
 });
 
 run(__filename);
