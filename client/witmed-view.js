@@ -80,6 +80,7 @@
     scr.innerHTML = out.join('') + '<span class="measure">' + 'M'.repeat(320) + '</span>';
     measureEl = scr.querySelector('.measure');
     drawSuggestions(win, G);
+    drawSnippetMenu(win, G);
     drawBar();
     if (model.closed) V.close();
   }
@@ -103,7 +104,7 @@
   /** the completion's keys on the window's status line, while there is a list */
   function acHint() {
     const a = model.win && model.win.state === 'active' && model.suggest(); if (!a) return '';
-    return a.inList ? ' · ' + _t('목록: d 이전 · f 다음 · l 입력 · ⌫ 나가기 · ⏎ 줄바꿈') : ' · ' + _t('⏎ 자동완성 목록');
+    return a.inList ? ' · ' + _t('목록: e 이전 · f 다음 · l 입력 · ⌫ 나가기 · ⏎ 줄바꿈') : ' · ' + _t('⏎ 자동완성 목록');
   }
   function statusText() {
     if (model.prompt && !(model.win && model.mode === 'window' && !model.win.hidden)) { const p = model.prompt; return `${p.label}: ${p.value.slice(0, p.caret)}${imeText}▏${p.value.slice(p.caret)}`; }
@@ -114,11 +115,45 @@
   function drawSuggestions(win, G) {
     const old = el.querySelector('.acl'); if (old) old.remove();
     const a = win && model.suggest(); if (!a) return;
-    const box = h('div', { class: 'acl' + (a.inList ? ' in' : ''), title: a.inList ? _t('d 이전 · f 다음 · l 입력 · ⌫ 나가기 · ⏎ 줄바꿈') : _t('⏎ 목록으로 · Shift/Mod+⏎ 줄바꿈') }, a.items.slice(0, 8).map((x, i) => h('div', { class: i === a.i ? 'sel' : '' }, x)));
+    const box = h('div', { class: 'acl' + (a.inList ? ' in' : ''), title: a.inList ? _t('e 이전 · f 다음 · l 입력 · ⌫ 나가기 · ⏎ 줄바꿈') : _t('⏎ 목록으로 · Shift/Mod+⏎ 줄바꿈') }, a.items.slice(0, 8).map((x, i) => h('div', { class: i === a.i ? 'sel' : '' }, x)));
     const lineIdx = Array.from(scr.querySelectorAll('.ln.win')).indexOf(scr.querySelectorAll('.ln.win')[win.r]);
     const rowEl = scr.querySelectorAll('.ln.win')[win.r];
     if (rowEl) { box.style.top = (rowEl.offsetTop + cell.h) + 'px'; box.style.left = (4 + (G + W.cells(win.lines[win.r].slice(0, win.c))) * cell.w) + 'px'; }
     void lineIdx;
+    scr.append(box);
+  }
+  /* The snippet menu (Shift+D in standby) as a box joined to the window: under its status line, or over its first row
+   * when there is no room under it. It lists the snippets (the chosen one marked; a long list scrolls with the choice)
+   * or, while one is looked at, its text. */
+  const MENU_ROWS = 8;
+  function snippetMenuRows() {
+    const mn = model.menu, out = [];
+    if (mn.view) {
+      out.push({ cls: 'hd', text: `${_t('스니펫')}: ${mn.view.name}` });
+      const lines = String(mn.view.text == null ? '' : mn.view.text).split('\n');
+      lines.slice(0, MENU_ROWS).forEach(l => out.push({ text: l || ' ' }));
+      if (lines.length > MENU_ROWS) out.push({ cls: 'mu', text: _t('… {0}줄 더', lines.length - MENU_ROWS) });
+      out.push({ cls: 'mu', text: _t('아무 키: 목록으로') });
+      return out;
+    }
+    out.push({ cls: 'hd', text: mn.items.length ? `${_t('스니펫')} ${mn.i + 1}/${mn.items.length}` : _t('스니펫') });
+    if (!mn.items.length) { out.push({ cls: 'mu', text: _t('저장한 스니펫이 없습니다') }); return out; }
+    const from = Math.max(0, Math.min(mn.i - Math.floor(MENU_ROWS / 2), mn.items.length - MENU_ROWS));
+    mn.items.slice(from, from + MENU_ROWS).forEach((s, k) => out.push({ cls: from + k === mn.i ? 'sel' : '', text: s.name || '-' }));
+    return out;
+  }
+  function drawSnippetMenu(win, G) {
+    const old = el.querySelector('.smenu'); if (old) old.remove();
+    if (!model.menu || !win) return;
+    const rows = snippetMenuRows();
+    const box = h('div', { class: 'smenu' }, rows.map(r => h('div', { class: r.cls || '' }, r.text)));
+    const winRowsEl = scr.querySelectorAll('.ln.win'), stEl = scr.querySelector('.ln.wst');
+    const first = winRowsEl[0] || stEl, height = rows.length * cell.h + 2;
+    if (stEl && first) {
+      const below = stEl.offsetTop + cell.h, above = first.offsetTop - height;
+      box.style.top = (below + height <= scr.clientHeight || above < 0 ? below : above) + 'px';
+    }
+    box.style.left = (4 + G * cell.w) + 'px';
     scr.append(box);
   }
   function drawBar() {

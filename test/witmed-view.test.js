@@ -99,4 +99,28 @@ test('key code mode takes IME text: composing keys are left alone, the compositi
   SB.WitmedView.close();
 });
 
+test('the snippet menu shows as a box joined to the window: the list with the choice marked, then a snippet\'s text', async () => {
+  const kvGet = SB.KV.get;
+  SB.KV.get = async () => [{ name: 'greet', text: 'hello\nworld' }, { name: 'bye', text: 'so long' }];
+  try {
+    SB.WitmedView.open({ text: 'alpha', name: 'a.txt', save: async () => ({}) });
+    const m = SB.WitmedView.model();
+    m.key('w', {}); for (const ch of 'x') m.key(ch, {}); m.key('Enter', {}); for (const ch of m.win.esc) m.key(ch, {}); m.key('Enter', {});
+    assert.strictEqual(m.win.state, 'standby');
+    await m.key('D', {}); for (const f of winListeners.resize) f();
+    const box = () => wm().all().find(e => e.className === 'smenu');
+    const rows = () => box().children.map(c => c.textContent);
+    assert.ok(box(), 'the menu box is drawn');
+    assert.deepStrictEqual(rows(), ['스니펫 1/2', 'greet', 'bye']);
+    assert.strictEqual(box().children[1].className, 'sel');
+    m.key('j', {}); for (const f of winListeners.resize) f();
+    assert.strictEqual(box().children[2].className, 'sel');
+    m.key('Enter', {}); for (const f of winListeners.resize) f();
+    assert.deepStrictEqual(rows(), ['스니펫: bye', 'so long', '아무 키: 목록으로']);
+    m.key('x', {}); m.key('Escape', {}); for (const f of winListeners.resize) f();
+    assert.ok(!box(), 'gone when the menu closes');
+    SB.WitmedView.close();
+  } finally { SB.KV.get = kvGet; }
+});
+
 run(__filename);

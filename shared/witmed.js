@@ -16,7 +16,7 @@
  *                     completion from the keyword history buffer while the window is active (words typed in this session
  *                     + the words within 1 kB before and after the cursor; a word is a run of word characters, see
  *                     isWordAt): the list shows under the cursor; Enter goes into it (the first suggestion chosen), then
- *                     d the previous suggestion, f the next, l types the chosen one; Backspace leaves the list, Enter
+ *                     e the previous suggestion, f the next, l types the chosen one; Backspace leaves the list, Enter
  *                     leaves it and types a new line, any other key leaves it and does what it does; Shift+Enter or
  *                     Mod(Ctrl/Alt/Super)+Enter a new line past the completion; Esc hides the list (until the text changes)
  *     standby         one-stroke keys i a f r b d s l p e c D S O N Q (below); arrows, 0 and - still move the document cursor;
@@ -406,7 +406,7 @@
         const newline = [B('Enter', 'Shift+Enter', '줄바꿈', { shift: true }), B('Enter', 'Ctrl+Enter', '줄바꿈', { ctrl: true })];
         const ctrl = [B('p', 'Ctrl+P', '위 줄', { ctrl: true }), B('n', 'Ctrl+N', '아래 줄', { ctrl: true }), B('b', 'Ctrl+B', '왼쪽', { ctrl: true }), B('f', 'Ctrl+F', '오른쪽', { ctrl: true }),
           B('a', 'Ctrl+A', '줄 처음', { ctrl: true }), B('e', 'Ctrl+E', '줄 끝', { ctrl: true })];
-        if (ac && ac.inList) return [B('d', 'd', '이전 항목'), B('f', 'f', '다음 항목'), B('l', 'l', '고른 단어 입력'), B('Backspace', 'Backspace', '목록 나가기'), B('Enter', 'Enter', '목록 나가며 줄바꿈'),
+        if (ac && ac.inList) return [B('e', 'e', '이전 항목'), B('f', 'f', '다음 항목'), B('l', 'l', '고른 단어 입력'), B('Backspace', 'Backspace', '목록 나가기'), B('Enter', 'Enter', '목록 나가며 줄바꿈'),
           B('Escape', 'Esc', '목록 숨기기')].concat(newline, ctrl);
         const atEsc = w.lines[w.r] === w.esc;
         const enter = atEsc ? B('Enter', 'Enter', '대기 상태로') : ac ? B('Enter', 'Enter', '자동완성 목록') : B('Enter', 'Enter', '줄바꿈');
@@ -626,7 +626,7 @@
     async repeatAsk() {
       const k = this.last;
       if (!k) { this.msg = _t('반복할 이동이 없습니다'); return true; }
-      const v = await this.ask(_t('반복 횟수'), '1');
+      const v = await this.ask(_t('반복 횟수'), '');
       if (v == null) return true;
       const n = parseInt(v, 10);
       if (!(n > 0)) { this.msg = _t('횟수는 1 이상의 정수입니다'); return true; }
@@ -682,9 +682,9 @@
       }
       if (m.alt) return false;
       const ac = this.suggest();
-      if (ac && ac.inList) { // in the suggestion list: d previous, f next, l types the chosen one; Backspace leaves; Enter leaves + a new line
+      if (ac && ac.inList) { // in the suggestion list: e previous, f next, l types the chosen one; Backspace leaves; Enter leaves + a new line
         const n = ac.items.length;
-        if (k === 'd') { ac.i = (ac.i - 1 + n) % n; return true; }
+        if (k === 'e') { ac.i = (ac.i - 1 + n) % n; return true; }
         if (k === 'f') { ac.i = (ac.i + 1) % n; return true; }
         if (k === 'l') { this.acAccept(); this.ac = null; return true; }
         if (k === 'Backspace') { ac.inList = false; ac.i = -1; return true; }

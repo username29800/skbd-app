@@ -161,6 +161,11 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
 #witmed .acl { position: absolute; background: var(--wm-bg, #1e1f22); border: 1px solid rgba(127,127,127,.5); z-index: 2; }
 #witmed .acl div.sel { background: var(--accent); color: #fff; }
 #witmed .acl.in { outline: 2px solid var(--accent); }
+#witmed .smenu { position: absolute; background: var(--wm-bg, #1e1f22); border: 1px solid var(--accent); z-index: 2; min-width: 16em; max-width: calc(100% - 8px); overflow: hidden; }
+#witmed .smenu div { white-space: pre; overflow: hidden; text-overflow: ellipsis; padding: 0 4px; }
+#witmed .smenu .hd { background: var(--wm-st, rgba(80,120,200,.5)); }
+#witmed .smenu .sel { background: var(--accent); color: #fff; }
+#witmed .smenu .mu { opacity: .7; }
 #witmed .measure { position: absolute; visibility: hidden; white-space: pre; }
 #witmed input.tf { margin: 4px; font: inherit; }
 #witmed textarea.ime { position: absolute; left: 0; top: 0; width: 1px; height: 1px; padding: 0; border: 0; opacity: 0; resize: none; overflow: hidden; font-size: 16px; pointer-events: none; }
