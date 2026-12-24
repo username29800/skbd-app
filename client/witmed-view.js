@@ -4,13 +4,16 @@
  * lines it covers move down. Prompts a window needs take its status line. The key button bar (always shown, scrollable,
  * a page-scroll and a position button at each end; position cycles top -> bottom -> right -> left) shows the keys of
  * the state. A cell's size comes from an invisible run of 320 characters, measured again when the size changes and
- * when a render comes 400 ms after the last measurement. */
+ * when a render comes 400 ms after the last measurement.
+ * Key code mode takes IME text (Hangul and any other composed text) through an invisible text area that holds the focus:
+ * keys an IME is composing go to it untouched, the text being composed shows underlined at the cursor, and the finished
+ * text is typed into the window or prompt. Text that comes with no key code (a phone keyboard) is taken the same way. */
 (function (root) {
   'use strict';
   const SB = root.SB, W = root.SBWitmed, Syn = root.SBSyntax, { h, esc, toast } = SB.util;
   const V = SB.WitmedView = {};
   let model = null, host = null, el = null, scr = null, bar = null, measureEl = null, cell = { w: 9, h: 19, at: 0, size: '' };
-  let shift = false, textField = false, winRows = 0, opts = null, tfEl = null;
+  let shift = false, textField = false, winRows = 0, opts = null, tfEl = null, imeEl = null, imeText = '';
   const st = () => SB.S.settings;
   function snippetsKey() { return 'sb:' + SB.Net.inst + ':witmed-snippets'; }
 
@@ -87,22 +90,23 @@
       const s = win.lines[k];
       if (s == null) { lines.push(`<div class="ln win">${pad}</div>`); continue; }
       const cur = win.state === 'active' && k === win.r ? win.c : null;
-      const html = cur == null ? esc(s) : esc(s.slice(0, cur)) + `<span class="cur">${esc(s[cur] || ' ')}</span>` + esc(s.slice(cur + 1));
+      const html = cur == null ? esc(s) : esc(s.slice(0, cur)) + imeHtml() + `<span class="cur">${esc(s[cur] || ' ')}</span>` + esc(s.slice(cur + 1));
       lines.push(`<div class="ln win">${pad}${html}</div>`);
     }
     let stat;
-    if (model.prompt) { const p = model.prompt; stat = `${p.label}: ${p.value.slice(0, p.caret)}▏${p.value.slice(p.caret)}`; }
+    if (model.prompt) { const p = model.prompt; stat = `${p.label}: ${p.value.slice(0, p.caret)}${imeText}▏${p.value.slice(p.caret)}`; }
     else { const chars = win.lines.join('\n').length; stat = `[${win.state === 'active' ? 'INSERT' : 'STANDBY'}] ${win.lines.length} ${_t('줄')} · ${chars} ${_t('자')} · ${win.r + 1}:${win.c + 1}${acHint()}${model.msg ? ' · ' + model.msg : ''}`; }
     lines.push(`<div class="ln wst">${pad}${esc(stat)}</div>`);
     return lines.join('');
   }
+  const imeHtml = () => imeText ? `<span class="imec">${esc(imeText)}</span>` : '';
   /** the completion's keys on the window's status line, while there is a list */
   function acHint() {
     const a = model.win && model.win.state === 'active' && model.suggest(); if (!a) return '';
     return a.inList ? ' · ' + _t('목록: d 이전 · f 다음 · l 입력 · ⌫ 나가기 · ⏎ 줄바꿈') : ' · ' + _t('⏎ 자동완성 목록');
   }
   function statusText() {
-    if (model.prompt && !(model.win && model.mode === 'window' && !model.win.hidden)) { const p = model.prompt; return `${p.label}: ${p.value.slice(0, p.caret)}▏${p.value.slice(p.caret)}`; }
+    if (model.prompt && !(model.win && model.mode === 'window' && !model.win.hidden)) { const p = model.prompt; return `${p.label}: ${p.value.slice(0, p.caret)}${imeText}▏${p.value.slice(p.caret)}`; }
     if (model.menu) { const m = model.menu; return `${_t('스니펫')} ${m.i + 1}/${m.items.length}: ${(m.items[m.i] || {}).name || '-'}  (↑↓ Enter x Esc)`; }
     const mode = { nav: 'NAV', del: 'DELETE', dup: 'DUPLICATE', window: model.win && model.win.hidden ? 'SEARCH' : 'WINDOW' }[model.mode] || model.mode;
     return `${mode} · ${model.fullName() || _t('(스크래치 버퍼)')}${model.dirty() ? ' *' : ''} · ${model.cur.l + 1}:${model.cur.c + 1}${model.wrap ? ' · wrap' : ''}${model.msg ? ' · ' + model.msg : ''}`;
@@ -135,7 +139,7 @@
    * A field made again on every render lost its focus each time, and on a phone the keyboard that opens resizes the
    * window, which renders again: the keyboard kept closing and opening. A tap on the bar keeps the focus in the field. */
   function textFieldPart(want) {
-    if (!want) { if (tfEl) { tfEl.remove(); tfEl = null; } return; }
+    if (!want) { if (tfEl) { const had = document.activeElement === tfEl; tfEl.remove(); tfEl = null; if (had) focusKeys(); } return; }
     if (tfEl) return;
     tfEl = h('input', { class: 'tf', placeholder: _t('여기에 입력 후 Enter'), enterkeyhint: 'enter', onkeydown: e => {
       e.stopPropagation();
@@ -144,7 +148,35 @@
     el.insertBefore(tfEl, scr);
     tfEl.focus();
   }
-  function keepFieldFocus(e) { if (tfEl && document.activeElement === tfEl) e.preventDefault(); }
+  function keepFieldFocus(e) { const a = document.activeElement; if (a && (a === tfEl || a === imeEl)) e.preventDefault(); }
+
+  /* ---------------- IME in key code mode ---------------- */
+  /** is this keydown one an IME takes (composing, or the key that starts or ends a composition)? */
+  const imeKey = e => e.isComposing || e.key === 'Process' || e.keyCode === 229;
+  function focusKeys() { if (imeEl && !tfEl) imeEl.focus({ preventScroll: true }); }
+  /** finished text from the IME or a keyboard with no key codes: typed as text where text is wanted, else key by key */
+  function feed(text) {
+    if (!model || !text) return;
+    if (model.type(text)) { render(); return; }
+    for (const ch of text) press(ch, {});
+  }
+  function makeIme() {
+    imeEl = h('textarea', { class: 'ime', tabindex: '-1', autocomplete: 'off', autocapitalize: 'off', autocorrect: 'off', spellcheck: 'false', 'aria-hidden': 'true',
+      oncompositionstart: () => { imeText = ''; },
+      oncompositionupdate: e => { imeText = e.data || ''; render(); },
+      oncompositionend: e => { imeText = ''; imeEl.value = ''; feed(e.data || ''); render(); },
+      onbeforeinput: e => {
+        if (e.isComposing || /Composition/.test(e.inputType || '')) return; // the composition's own steps
+        if (e.inputType === 'insertText') { e.preventDefault(); feed(e.data || ''); }
+        else if (e.inputType === 'insertLineBreak' || e.inputType === 'insertParagraph') { e.preventDefault(); press('Enter', {}); }
+        else if (e.inputType === 'deleteContentBackward') { e.preventDefault(); press('Backspace', {}); }
+      },
+      oninput: e => { if (!e.isComposing && !/Composition/.test(e.inputType || '') && !imeText && imeEl.value) { const v = imeEl.value; imeEl.value = ''; feed(v); } }, // where beforeinput can't be prevented
+      onblur: () => { if (imeText) { imeText = ''; render(); } },
+    });
+    return imeEl;
+  }
+  const coarse = () => !!(root.matchMedia && root.matchMedia('(pointer: coarse)').matches);
   const closeBtn = () => h('button', { onclick: () => press('Q', { shift: true }) }, '✕');
   async function press(k, m) {
     try {
@@ -157,19 +189,24 @@
   function onKey(e) {
     if (!model || el.classList.contains('hidden')) return;
     if (e.target && e.target.classList && e.target.classList.contains('tf')) return;
+    if (imeKey(e)) return; // the IME's: its text comes at compositionend
     e.preventDefault(); e.stopPropagation();
     const m = { ctrl: e.ctrlKey, alt: e.altKey, shift: e.shiftKey, meta: e.metaKey };
     if (e.key === 'Shift' || e.key === 'Control' || e.key === 'Alt' || e.key === 'Meta') return;
     press(e.key, m);
   }
-  function onPaste(e) { if (!model || el.classList.contains('hidden')) return; if (e.target === tfEl) return; const t = e.clipboardData.getData('text'); if (t && model.type(t)) { e.preventDefault(); render(); } }
+  function onPaste(e) {
+    if (!model || el.classList.contains('hidden')) return; if (e.target === tfEl) return;
+    const t = e.clipboardData.getData('text');
+    if (t && model.type(t)) { e.preventDefault(); render(); } else if (e.target === imeEl) e.preventDefault(); // never run as keys
+  }
 
   /** opens the editor. o: { text, name, save(text, name) -> { version } } */
   V.open = function (o) {
     opts = o;
     el = document.getElementById('witmed');
-    el.replaceChildren(); tfEl = null; bar = h('div', { class: 'bar', onmousedown: keepFieldFocus }); scr = h('div', { class: 'scr' }, h('span', { class: 'measure' }, 'M'.repeat(320)));
-    el.append(bar, scr); el.classList.remove('hidden');
+    el.replaceChildren(); tfEl = null; imeText = ''; bar = h('div', { class: 'bar', onmousedown: keepFieldFocus }); scr = h('div', { class: 'scr', onpointerup: () => { if (tfEl) tfEl.focus(); else focusKeys(); } }, h('span', { class: 'measure' }, 'M'.repeat(320)));
+    el.append(bar, scr, makeIme()); el.classList.remove('hidden');
     measureEl = scr.querySelector('.measure');
     const dot = o.name.lastIndexOf('.');
     host = {
@@ -194,6 +231,7 @@
     root.addEventListener('keydown', onKey, true);
     root.addEventListener('paste', onPaste, true);
     root.addEventListener('resize', onResize);
+    if (!coarse()) focusKeys();
   };
   function onResize() { if (model) { measure(true); render(); } }
   function textualObjects() {
@@ -207,7 +245,7 @@
   V.close = function () {
     root.removeEventListener('keydown', onKey, true); root.removeEventListener('paste', onPaste, true); root.removeEventListener('resize', onResize);
     if (el) { el.classList.add('hidden'); el.replaceChildren(); }
-    model = null; tfEl = null;
+    model = null; tfEl = null; imeEl = null; imeText = '';
   };
   V.model = () => model;
 })(typeof self !== 'undefined' ? self : this);

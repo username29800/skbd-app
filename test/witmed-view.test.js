@@ -16,7 +16,7 @@ for (const f of ['shared/syntax.js', 'shared/witmed.js', 'client/witmed-view.js'
 let focused = null, focusCount = 0;
 Object.assign(El.prototype, {
   insertBefore(n, ref) { if (n.parent) n.remove(); n.parent = this; const i = this.children.indexOf(ref); this.children.splice(i < 0 ? this.children.length : i, 0, n); n._moves = (n._moves || 0) + 1; },
-  focus() { focused = this; focusCount++; },
+  focus() { focused = this; focusCount++; this._focus = (this._focus || 0) + 1; },
   getBoundingClientRect() { return { left: 0, top: 0, width: 320 * 9, height: 19 }; },
   scrollBy() {},
   querySelectorAll(sel) { const [tag, cls] = sel.split('.'); return this.all().filter(e => (!tag || e.tagName === tag.toUpperCase()) && (!cls || e.cls.has(cls) || String(e.className).split(' ').includes(cls))); },
@@ -44,11 +44,11 @@ test('text field mode: one field that renders and the keyboard resize leave in p
   button('키 코드').click(); // text field mode on
   assert.strictEqual(fields().length, 1);
   const tf = fields()[0];
-  assert.strictEqual(focused, tf); assert.strictEqual(focusCount, 1, 'focused when it came');
+  assert.strictEqual(focused, tf); assert.strictEqual(tf._focus, 1, 'focused when it came');
   for (let i = 0; i < 5; i++) for (const f of winListeners.resize) f(); // the keyboard opens: the window resizes, the screen renders
   assert.strictEqual(fields().length, 1); assert.strictEqual(fields()[0], tf, 'the same field');
   assert.strictEqual(tf._moves, 1, 'never moved again (a move would blur it)');
-  assert.strictEqual(focusCount, 1, 'not focused again');
+  assert.strictEqual(tf._focus, 1, 'not focused again');
   // typing a line through the field: Enter types it and breaks the line; the field stays
   tf.value = 'gamma'; let prevented = false;
   tf.dispatch('keydown', { key: 'Enter', preventDefault() { prevented = true; } });
@@ -62,6 +62,40 @@ test('text field mode: one field that renders and the keyboard resize leave in p
   // text field mode off: the field goes
   button('텍스트 필드').click();
   assert.strictEqual(fields().length, 0);
+  assert.strictEqual(focused, ime(), 'the focus goes back to the key code mode\'s IME area');
+  SB.WitmedView.close();
+});
+
+const ime = () => wm().all().find(e => e.tagName === 'TEXTAREA' && e.className === 'ime');
+const screenText = () => wm().children[1].textContent;
+const keydown = e => { let prevented = false; const ev = Object.assign({ target: ime(), preventDefault() { prevented = true; }, stopPropagation() {} }, e); for (const f of winListeners.keydown) f(ev); return prevented; };
+
+test('key code mode takes IME text: composing keys are left alone, the composition shows at the cursor, the finished text is typed', () => {
+  SB.WitmedView.open({ text: 'alpha beta', name: 'a.txt', save: async () => ({}) });
+  const area = ime(), m = SB.WitmedView.model();
+  assert.ok(area); assert.strictEqual(focused, area, 'focused on open (not a touch screen)');
+  m.key('w', {}); for (const f of winListeners.resize) f();
+  assert.strictEqual(keydown({ key: 'Process', keyCode: 229 }), false, 'a key the IME takes is not stopped');
+  assert.strictEqual(keydown({ key: 'ㅎ', keyCode: 229, isComposing: true }), false);
+  assert.deepStrictEqual(m.win.lines, [''], 'and not run as a key');
+  area.dispatch('compositionstart', {});
+  area.dispatch('compositionupdate', { data: '하' });
+  assert.ok(screenText().includes('<span class="imec">하</span>'), 'the composing text at the cursor');
+  area.dispatch('compositionupdate', { data: '한' });
+  area.dispatch('compositionend', { data: '한' });
+  assert.deepStrictEqual(m.win.lines, ['한']); assert.ok(!screenText().includes('imec'));
+  area.dispatch('compositionstart', {}); area.dispatch('compositionend', { data: '글' });
+  assert.deepStrictEqual(m.win.lines, ['한글']);
+  // a plain key still goes through the key code path
+  assert.strictEqual(keydown({ key: '!', keyCode: 49 }), true);
+  assert.deepStrictEqual(m.win.lines, ['한글!']);
+  // a phone keyboard with no key codes: its text and its Enter / Backspace
+  let p = false; area.dispatch('beforeinput', { inputType: 'insertText', data: '😀', preventDefault() { p = true; } });
+  assert.ok(p); assert.deepStrictEqual(m.win.lines, ['한글!😀']);
+  area.dispatch('beforeinput', { inputType: 'deleteContentBackward', preventDefault() {} });
+  assert.deepStrictEqual(m.win.lines, ['한글!']);
+  area.dispatch('beforeinput', { inputType: 'insertLineBreak', preventDefault() {} });
+  assert.deepStrictEqual(m.win.lines, ['한글!', '']);
   SB.WitmedView.close();
 });
 
