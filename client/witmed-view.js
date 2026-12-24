@@ -10,7 +10,7 @@
   const SB = root.SB, W = root.SBWitmed, Syn = root.SBSyntax, { h, esc, toast } = SB.util;
   const V = SB.WitmedView = {};
   let model = null, host = null, el = null, scr = null, bar = null, measureEl = null, cell = { w: 9, h: 19, at: 0, size: '' };
-  let shift = false, textField = false, winRows = 0, opts = null;
+  let shift = false, textField = false, winRows = 0, opts = null, tfEl = null;
   const st = () => SB.S.settings;
   function snippetsKey() { return 'sb:' + SB.Net.inst + ':witmed-snippets'; }
 
@@ -128,11 +128,23 @@
     });
     const scroll = d => h('button', { onclick: () => { bar.scrollBy({ left: d * bar.clientWidth * 0.8, top: d * bar.clientHeight * 0.8 }); } }, d < 0 ? '‹' : '›');
     const posBtn = h('button', { title: _t('버튼 바 위치'), onclick: () => { st().witmedBar = W.nextBarPos(pos); SB.App.save(); render(); } }, '⇆');
-    const tf = textField && model.wantsText() ? h('input', { class: 'tf', placeholder: _t('여기에 입력 후 Enter'), onkeydown: e => { e.stopPropagation(); if (e.key === 'Enter') { const v = e.target.value; e.target.value = ''; if (model.prompt) { model.type(v); press('Enter', {}); } else { model.type(v); press('Enter', {}); } } } }) : null;
     bar.replaceChildren(scroll(-1), posBtn, ...btns, closeBtn(), scroll(1));
-    const oldTf = el.querySelector('input.tf'); if (oldTf) oldTf.remove();
-    if (tf) { el.insertBefore(tf, scr); setTimeout(() => tf.focus(), 0); }
+    textFieldPart(textField && model.wantsText());
   }
+  /* The text field stays the same element while it is wanted: made and focused once when it comes, removed when it goes.
+   * A field made again on every render lost its focus each time, and on a phone the keyboard that opens resizes the
+   * window, which renders again: the keyboard kept closing and opening. A tap on the bar keeps the focus in the field. */
+  function textFieldPart(want) {
+    if (!want) { if (tfEl) { tfEl.remove(); tfEl = null; } return; }
+    if (tfEl) return;
+    tfEl = h('input', { class: 'tf', placeholder: _t('여기에 입력 후 Enter'), enterkeyhint: 'enter', onkeydown: e => {
+      e.stopPropagation();
+      if (e.key === 'Enter' || e.keyCode === 13) { e.preventDefault(); const v = e.target.value; e.target.value = ''; model.type(v); press('Enter', {}); }
+    } });
+    el.insertBefore(tfEl, scr);
+    tfEl.focus();
+  }
+  function keepFieldFocus(e) { if (tfEl && document.activeElement === tfEl) e.preventDefault(); }
   const closeBtn = () => h('button', { onclick: () => press('Q', { shift: true }) }, '✕');
   async function press(k, m) {
     try {
@@ -150,13 +162,13 @@
     if (e.key === 'Shift' || e.key === 'Control' || e.key === 'Alt' || e.key === 'Meta') return;
     press(e.key, m);
   }
-  function onPaste(e) { if (!model || el.classList.contains('hidden')) return; const t = e.clipboardData.getData('text'); if (t && model.type(t)) { e.preventDefault(); render(); } }
+  function onPaste(e) { if (!model || el.classList.contains('hidden')) return; if (e.target === tfEl) return; const t = e.clipboardData.getData('text'); if (t && model.type(t)) { e.preventDefault(); render(); } }
 
   /** opens the editor. o: { text, name, save(text, name) -> { version } } */
   V.open = function (o) {
     opts = o;
     el = document.getElementById('witmed');
-    el.replaceChildren(); bar = h('div', { class: 'bar' }); scr = h('div', { class: 'scr' }, h('span', { class: 'measure' }, 'M'.repeat(320)));
+    el.replaceChildren(); tfEl = null; bar = h('div', { class: 'bar', onmousedown: keepFieldFocus }); scr = h('div', { class: 'scr' }, h('span', { class: 'measure' }, 'M'.repeat(320)));
     el.append(bar, scr); el.classList.remove('hidden');
     measureEl = scr.querySelector('.measure');
     const dot = o.name.lastIndexOf('.');
@@ -195,7 +207,7 @@
   V.close = function () {
     root.removeEventListener('keydown', onKey, true); root.removeEventListener('paste', onPaste, true); root.removeEventListener('resize', onResize);
     if (el) { el.classList.add('hidden'); el.replaceChildren(); }
-    model = null;
+    model = null; tfEl = null;
   };
   V.model = () => model;
 })(typeof self !== 'undefined' ? self : this);
