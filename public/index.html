@@ -161,6 +161,11 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
 #witmed .acl { position: absolute; background: var(--wm-bg, #1e1f22); border: 1px solid rgba(127,127,127,.5); z-index: 2; }
 #witmed .acl div.sel { background: var(--accent); color: #fff; }
 #witmed .acl.in { outline: 2px solid var(--accent); }
+#witmed .smenu { position: absolute; background: var(--wm-bg, #1e1f22); border: 1px solid var(--accent); z-index: 2; min-width: 16em; max-width: calc(100% - 8px); overflow: hidden; }
+#witmed .smenu div { white-space: pre; overflow: hidden; text-overflow: ellipsis; padding: 0 4px; }
+#witmed .smenu .hd { background: var(--wm-st, rgba(80,120,200,.5)); }
+#witmed .smenu .sel { background: var(--accent); color: #fff; }
+#witmed .smenu .mu { opacity: .7; }
 #witmed .measure { position: absolute; visibility: hidden; white-space: pre; }
 #witmed input.tf { margin: 4px; font: inherit; }
 #witmed textarea.ime { position: absolute; left: 0; top: 0; width: 1px; height: 1px; padding: 0; border: 0; opacity: 0; resize: none; overflow: hidden; font-size: 16px; pointer-events: none; }
@@ -6170,6 +6175,7 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
     scr.innerHTML = out.join('') + '<span class="measure">' + 'M'.repeat(320) + '</span>';
     measureEl = scr.querySelector('.measure');
     drawSuggestions(win, G);
+    drawSnippetMenu(win, G);
     drawBar();
     if (model.closed) V.close();
   }
@@ -6209,6 +6215,40 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
     const rowEl = scr.querySelectorAll('.ln.win')[win.r];
     if (rowEl) { box.style.top = (rowEl.offsetTop + cell.h) + 'px'; box.style.left = (4 + (G + W.cells(win.lines[win.r].slice(0, win.c))) * cell.w) + 'px'; }
     void lineIdx;
+    scr.append(box);
+  }
+  /* The snippet menu (Shift+D in standby) as a box joined to the window: under its status line, or over its first row
+   * when there is no room under it. It lists the snippets (the chosen one marked; a long list scrolls with the choice)
+   * or, while one is looked at, its text. */
+  const MENU_ROWS = 8;
+  function snippetMenuRows() {
+    const mn = model.menu, out = [];
+    if (mn.view) {
+      out.push({ cls: 'hd', text: `${_t('스니펫')}: ${mn.view.name}` });
+      const lines = String(mn.view.text == null ? '' : mn.view.text).split('\n');
+      lines.slice(0, MENU_ROWS).forEach(l => out.push({ text: l || ' ' }));
+      if (lines.length > MENU_ROWS) out.push({ cls: 'mu', text: _t('… {0}줄 더', lines.length - MENU_ROWS) });
+      out.push({ cls: 'mu', text: _t('아무 키: 목록으로') });
+      return out;
+    }
+    out.push({ cls: 'hd', text: mn.items.length ? `${_t('스니펫')} ${mn.i + 1}/${mn.items.length}` : _t('스니펫') });
+    if (!mn.items.length) { out.push({ cls: 'mu', text: _t('저장한 스니펫이 없습니다') }); return out; }
+    const from = Math.max(0, Math.min(mn.i - Math.floor(MENU_ROWS / 2), mn.items.length - MENU_ROWS));
+    mn.items.slice(from, from + MENU_ROWS).forEach((s, k) => out.push({ cls: from + k === mn.i ? 'sel' : '', text: s.name || '-' }));
+    return out;
+  }
+  function drawSnippetMenu(win, G) {
+    const old = el.querySelector('.smenu'); if (old) old.remove();
+    if (!model.menu || !win) return;
+    const rows = snippetMenuRows();
+    const box = h('div', { class: 'smenu' }, rows.map(r => h('div', { class: r.cls || '' }, r.text)));
+    const winRowsEl = scr.querySelectorAll('.ln.win'), stEl = scr.querySelector('.ln.wst');
+    const first = winRowsEl[0] || stEl, height = rows.length * cell.h + 2;
+    if (stEl && first) {
+      const below = stEl.offsetTop + cell.h, above = first.offsetTop - height;
+      box.style.top = (below + height <= scr.clientHeight || above < 0 ? below : above) + 'px';
+    }
+    box.style.left = (4 + G * cell.w) + 'px';
     scr.append(box);
   }
   function drawBar() {
