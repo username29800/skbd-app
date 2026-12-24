@@ -123,4 +123,18 @@ test('the snippet menu shows as a box joined to the window: the list with the ch
   } finally { SB.KV.get = kvGet; }
 });
 
+test('with line wrapping on, the window\'s long line is drawn over as many rows as it needs', () => {
+  SB.S.settings.witmedWrap = true;
+  try {
+    SB.WitmedView.open({ text: 'alpha', name: 'a.txt', save: async () => ({}) });
+    const m = SB.WitmedView.model();
+    assert.ok(m.wrap);
+    m.key('w', {}); const TC = m.textCols();
+    m.type('x'.repeat(TC + 5)); for (const f of winListeners.resize) f();
+    const html = wm().children[1].textContent, rows = html.split('<div class="ln win">').slice(1).map(r => r.split('</div>')[0].replace(/<[^>]+>/g, '').trim());
+    assert.strictEqual(rows[0], 'x'.repeat(TC)); assert.strictEqual(rows[1], 'x'.repeat(5), 'the rest on the next row, the cursor after it');
+    SB.WitmedView.close();
+  } finally { SB.S.settings.witmedWrap = false; }
+});
+
 run(__filename);

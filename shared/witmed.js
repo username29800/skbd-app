@@ -55,6 +55,8 @@
   const cellW = ch => ch === '\t' ? TAB : WIDE.test(ch) ? 2 : 1;
   const cells = s => { let n = 0; for (const ch of String(s)) n += cellW(ch); return n; };
   /** the UTF-16 index of line s whose cell column is nearest to (not past) cell x */
+  /** where each screen row of s starts when s is wrapped at TC cells (broken before the character that would not fit) -> [UTF-16 index] */
+  const wrapAt = (s, TC) => { const out = [0]; let x = 0, i = 0; for (const ch of s) { const w = cellW(ch); if (x + w > TC && x > 0) { out.push(i); x = 0; } x += w; i += ch.length; } return out; };
   function indexAtCell(s, x) { let n = 0, i = 0; for (const ch of s) { const w = cellW(ch); if (n + w > x) break; n += w; i += ch.length; } return i; }
   const nextIdx = (s, i) => i >= s.length ? s.length : i + (/[\ud800-\udbff]/.test(s[i]) && /[\udc00-\udfff]/.test(s[i + 1] || '') ? 2 : 1);
   const prevIdx = (s, i) => i <= 0 ? 0 : i - (/[\udc00-\udfff]/.test(s[i - 1]) && /[\ud800-\udbff]/.test(s[i - 2] || '') ? 2 : 1);
@@ -232,11 +234,7 @@
        that would not fit; the document, the cursor and hjkl stay on whole lines */
     /** the UTF-16 index each screen row of line l starts at ([0] when not wrapping) */
     wrapStarts(l) {
-      const s = this.lines[l], out = [0];
-      if (!this.wrap) return out;
-      const TC = this.textCols(); let x = 0, i = 0;
-      for (const ch of s) { const w = cellW(ch); if (x + w > TC && x > 0) { out.push(i); x = 0; } x += w; i += ch.length; }
-      return out;
+      return this.wrap ? wrapAt(this.lines[l], this.textCols()) : [0];
     }
     rowsOf(l) { return this.wrapStarts(l).length; }
     /** which screen row of its line the cursor is on -> { k, start } */
@@ -328,6 +326,22 @@
       w.pos = place(w.anchor.row, w.anchor.col, Wd, Ht, R, C);
     }
     closeWindow() { this.win = null; this.mode = this.dup ? 'dup' : 'nav'; this.menu = null; this.mark = null; this.chain = null; } // a window of duplicate mode goes back to it
+    /**
+     * The window's screen rows -> { rows: [{ k, sub, start, end }] (UTF-16 range of window line k), cur: the cursor's row }.
+     * With line wrapping on (e in navigation) the window's lines wrap as the document's do, at the same width.
+     */
+    winVisualRows() {
+      const w = this.win, rows = [], TC = this.textCols(); let cur = 0;
+      w.lines.forEach((s, k) => {
+        const st = this.wrap ? wrapAt(s, TC) : [0];
+        st.forEach((a, j) => {
+          const end = j + 1 < st.length ? st[j + 1] : s.length;
+          if (k === w.r && w.c >= a && (w.c < end || j + 1 === st.length)) cur = rows.length;
+          rows.push({ k, sub: j, start: a, end });
+        });
+      });
+      return { rows, cur };
+    }
     /** keep the window's cursor in its view */
     winScroll() {
       const w = this.win; if (!w) return;
