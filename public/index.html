@@ -1947,8 +1947,9 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
  *   delete mode       x or d marks / unmarks the current line, Enter deletes the marked lines (one undo step), q / Esc leaves
  *   duplicate mode    r cursor markers (any number), s / d the src / dst marker (one pair, at line starts: the range is
  *                     the lines from one to the other, each line's start a marker, placed again as the range changes);
- *                     w a window (only with a marker) whose i / a put its text at every marker and whose r / b delete
- *                     at every marker (nothing kept in the window; inside the range only, when there is one); the cursor
+ *                     w a window (only with a marker) whose i / a put its text at every marker and whose r / b read
+ *                     the selected range into the window, line by line in line order (r whole lines, b K characters
+ *                     from each line's start; with no range, from the lines of the cursor markers); the cursor
  *                     only places markers; closing the window comes back here, q goes to navigation mode
  *   A prompt the window needs (K, a snippet name, the settings, the file name, the path) takes the window's top row while
  *   it is asked and gives it back afterwards; in navigation mode a prompt takes the status line.
@@ -2356,7 +2357,8 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
         B('S', 'Shift+S', '저장')].concat(files, moves(false));
     }
     /* ---------- the prompt on the window's top row ---------- */
-    /** ask for a line of text -> Promise<string | null> (null: Esc). opts.complete: candidates for Tab */
+    /** ask for a line of text -> Promise<string | null> (null: Esc). A prompt starts empty unless the spec gives it a
+     *  default (only the file name of S: the opened file's). opts.complete: candidates for Tab */
     ask(label, value, opts) {
       if (this.prompt) this.prompt.resolve(null);
       return new Promise(resolve => {
@@ -2530,24 +2532,31 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
       if (t) this.applyEdits(os.map(o => ({ o, del: 0, ins: t })));
     }
     /**
-     * r / b in a window of duplicate mode: at every marker its line (K null) or K characters after it are deleted, not kept
-     * in the window; with a src-dst range only the characters inside it go -> how many characters went
+     * r / b in a window of duplicate mode: the selected range read into the window, one window line for each document line,
+     * in line order: r each line whole (K null), b K characters from each line's start. They are taken out of the document,
+     * as r / b take outside duplicate mode. With no src-dst range: from the lines of the cursor markers (b: K characters
+     * after each marker) -> how many lines were read
      */
-    dupCut(K) {
-      const R = this.dupRange(), iv = [];
-      for (const o of this.dupTargets()) {
+    dupRead(K) {
+      const R = this.dupRange();
+      const targets = R ? this.rangeMarks().map(p => this.off(p.l, 0)) : this.dupTargets();
+      const iv = [];
+      for (const o of [...new Set(targets)].sort((a, b) => a - b)) {
         const p = this.pos(o), s = this.lines[p.l];
-        let a = K == null ? this.off(p.l, 0) : o, b;
-        if (K == null) b = this.off(p.l, s.length); else { let e = p.c; for (let n = 0; n < K && e < s.length; n++) e = nextIdx(s, e); b = this.off(p.l, e); }
-        if (R) { a = Math.max(a, R[0]); b = Math.min(b, R[1]); }
-        if (b > a) iv.push([a, b]);
+        let a = K == null ? this.off(p.l, 0) : o, e = p.c;
+        if (K == null) e = s.length; else for (let n = 0; n < K && e < s.length; n++) e = nextIdx(s, e);
+        const b = K == null ? this.off(p.l, s.length) : this.off(p.l, e);
+        if (iv.length && a <= iv[iv.length - 1][1]) { iv[iv.length - 1][1] = Math.max(iv[iv.length - 1][1], b); continue; } // one line, two markers
+        iv.push([a, b]);
       }
-      iv.sort((x, y) => x[0] - y[0]);
-      const merged = [];
-      for (const [a, b] of iv) { const last = merged[merged.length - 1]; if (last && a <= last[1]) last[1] = Math.max(last[1], b); else merged.push([a, b]); }
-      if (!merged.length) { this.msg = R ? _t('범위 안에 지울 글자가 없습니다') : _t('지울 글자가 없습니다'); return 0; }
-      this.applyEdits(merged.map(([a, b]) => ({ o: a, del: b - a, ins: '' })));
-      return merged.reduce((n, [a, b]) => n + b - a, 0);
+      const text = this.getText(), parts = iv.map(([a, b]) => text.slice(a, b));
+      if (!parts.some(x => x)) { this.msg = R ? _t('범위 안에 읽어 올 글자가 없습니다') : _t('읽어 올 글자가 없습니다'); return 0; }
+      this.applyEdits(iv.filter(([a, b]) => b > a).map(([a, b]) => ({ o: a, del: b - a, ins: '' })));
+      const read = parts.join('\n');
+      if (this.winEmpty()) this.setWinText(read);
+      else this.setWinText(this.winText() + '\n' + read); // after the window's text, each read line a line of its own
+      this.msg = _t('{0}줄을 창으로 읽어 왔습니다', parts.length);
+      return parts.length;
     }
     /** the screen cell of a document position (no scrolling) -> { row, col } | null when it is not on the screen */
     screenOf(l, c) {
@@ -2712,7 +2721,7 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
     }
     /** r: the current line added after the window's text (a line of its own); an empty line stays in its place */
     takeLine() {
-      if (this.dup) { this.dupCut(null); return; } // duplicate mode: the lines' characters (in the range) go, the window keeps nothing
+      if (this.dup) { this.dupRead(null); return; } // duplicate mode: the range's lines, in line order, into the window
       const line = this.cutLine();
       if (this.winEmpty()) this.setWinText(line); else this.setWinText(this.winText() + '\n' + line);
     }
@@ -2736,11 +2745,11 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
     }
     /** b: K characters after the cursor into the window (at the end of what it holds); K is asked on the window's top row */
     async takeChars() {
-      const v = await this.ask(_t('옮길 글자 수 K'), '1');
+      const v = await this.ask(_t('옮길 글자 수 K'), '');
       if (v == null) return true;
       const K = parseInt(v, 10);
       if (!(K > 0)) { this.msg = _t('K는 1 이상의 정수입니다'); return true; }
-      if (this.dup) { this.dupCut(K); return true; }
+      if (this.dup) { this.dupRead(K); return true; } // duplicate mode: K characters of each of the range's lines
       const part = this.cutChars(K);
       if (!part) { this.msg = _t('커서 뒤에 글자가 없습니다'); return true; }
       this.setWinText(this.winText() + part);
@@ -2816,7 +2825,7 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
     }
     /** c: the window's size and escape pattern again */
     async configure() {
-      const v = await this.ask(_t('창 크기와 이스케이프 패턴 (가로x세로 패턴)'), fmtSettings(this.settings));
+      const v = await this.ask(_t('창 크기와 이스케이프 패턴 (가로x세로 패턴)'), '');
       if (v == null) return true;
       const s = parseSettings(v, this.settings);
       if (!s) this.msg = _t('설정 형식: 40x8 .'); else this.applySettings(s);
@@ -2829,9 +2838,9 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
      * the wspc entry); another name asks for the path (a folder, no name; Tab completes) and saves a new file there.
      */
     async save() {
-      const v = await this.ask(_t('파일 이름'), this.fullName());
+      const v = await this.ask(_t('파일 이름'), this.fullName()) // the spec's one default: the opened file's name;
       if (v == null) return true;
-      const nm = v.trim(); if (!nm) return true;
+      const nm = v.trim(); if (!nm) { this.msg = _t('파일 이름을 입력하세요'); return true; }
       const text = this.getText();
       if (this.eid && (nm === this.fullName() || nm === this.name)) {
         if (text === this.base) { this.msg = _t('바뀐 내용이 없습니다'); return true; }
@@ -2841,7 +2850,7 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
       }
       const dot = nm.lastIndexOf('.'), name = dot > 0 ? nm.slice(0, dot) : nm, ext = dot > 0 ? nm.slice(dot + 1).toLowerCase() : this.ext;
       const dirs = this.host.folders ? (await this.host.folders()) || [] : [];
-      const dir = await this.ask(_t('저장할 경로 (Tab 완성)'), this.host.here ? this.host.here() : '/', { complete: dirs });
+      const dir = await this.ask(_t('저장할 경로 (Tab 완성)'), '', { complete: dirs });
       if (dir == null) return true;
       try {
         const r = this.host.saveAs ? await this.host.saveAs(name, ext, text, normPath(dir)) : null;

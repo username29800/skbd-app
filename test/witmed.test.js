@@ -118,4 +118,47 @@ test('line wrapping (e in navigation) holds in the window too: its lines wrap at
   assert.strictEqual(m.mode, 'window', 'still in the window');
 });
 
+test('witmed\'s prompts start empty, but the file name of S, which the spec fills with the opened file\'s', async () => {
+  const saved = [];
+  const m = new W.Model('one\ntwo', { history: [], name: 'a', ext: 'txt', eid: 'seg', host: { commit: async text => { saved.push(text); return { version: 2 }; }, here: () => '/docs', folders: async () => ['/docs'] } });
+  // navigation r
+  m.key('j', {}); let p = m.key('r', {}); assert.strictEqual(m.prompt.value, ''); m.key('Escape', {}); await p;
+  // standby: b (K), c (size and pattern), Shift+S (file name, then a new name's folder)
+  m.key('w', {}); type(m, 'x'); m.key('Enter', {}); type(m, m.win.esc); m.key('Enter', {}); assert.strictEqual(m.win.state, 'standby');
+  p = m.key('b', {}); assert.strictEqual(m.prompt.value, ''); m.key('Escape', {}); await p;
+  p = m.key('c', {}); assert.strictEqual(m.prompt.value, ''); assert.ok(!m.prompt.label.includes('지금'), 'no value shown'); m.key('Escape', {}); await p;
+  m.key('i', {}); // the window's text into the document, so there is a change to save
+  m.key('w', {}); type(m, m.win.esc); m.key('Enter', {});
+  p = m.key('S', {}); assert.strictEqual(m.prompt.value, 'a.txt', 'the spec\'s default: the opened file\'s name');
+  m.key('Enter', {}); await p; assert.strictEqual(saved.length, 1, 'Enter saves the same file');
+  p = m.key('S', {}); for (let i = 0; i < 5; i++) m.key('Backspace', {}); type(m, 'b.txt'); m.key('Enter', {});
+  await new Promise(r => setTimeout(r, 0));
+  assert.strictEqual(m.prompt.value, '', 'the folder prompt starts empty'); assert.ok(!m.prompt.label.includes('/docs'));
+  m.key('Escape', {}); await p;
+});
+
+test('duplicate mode: r / b in its window read the selected range into the window, line by line in line order', async () => {
+  const toStandby = m => { type(m, m.win.esc); m.key('Enter', {}); assert.strictEqual(m.win.state, 'standby'); };
+  // r: the range's lines, whole, one window line each, in line order (src below dst too)
+  let m = new W.Model('zero\none\ntwo\nthree\nfour', { history: [] });
+  m.key('m', {}); m.key('j', {}); m.key('j', {}); m.key('j', {}); m.key('s', {}); m.key('k', {}); m.key('k', {}); m.key('d', {}); // src line 3, dst line 1
+  m.key('w', {}); toStandby(m);
+  m.key('r', {});
+  assert.deepStrictEqual(m.win.lines, ['one', 'two', 'three']);
+  assert.deepStrictEqual(m.lines, ['zero', '', '', '', 'four'], 'taken out of the document, as r takes');
+  assert.strictEqual(m.mode, 'window'); assert.ok(m.dup, 'still a window of duplicate mode');
+  // b: K characters from each line's start of the range
+  m = new W.Model('alpha\nbeta\ngamma\ndelta', { history: [] });
+  m.key('m', {}); m.key('j', {}); m.key('s', {}); m.key('j', {}); m.key('d', {}); // lines 1-2
+  m.key('w', {}); type(m, 'X'); m.key('Enter', {}); toStandby(m);
+  const p = m.key('b', {}); assert.strictEqual(m.prompt.value, ''); type(m, '3'); m.key('Enter', {}); await p;
+  assert.deepStrictEqual(m.win.lines, ['X', 'bet', 'gam'], 'after the window\'s text, a line for each document line');
+  assert.deepStrictEqual(m.lines, ['alpha', 'a', 'ma', 'delta']);
+  // no range: the lines of the cursor markers, in line order
+  m = new W.Model('a1\nb2\nc3', { history: [] });
+  m.key('m', {}); m.key('j', {}); m.key('j', {}); m.key('r', {}); m.key('k', {}); m.key('k', {}); m.key('r', {}); // markers on lines 2 and 0
+  m.key('w', {}); toStandby(m); m.key('r', {});
+  assert.deepStrictEqual(m.win.lines, ['a1', 'c3']);
+});
+
 run(__filename);
