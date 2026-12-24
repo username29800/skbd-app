@@ -7,7 +7,7 @@ const open = text => { const m = new W.Model(text, { history: [] }); m.key('w', 
 const type = (m, s) => { for (const ch of s) m.key(ch, {}); };
 const line = m => m.win.lines[m.win.r];
 
-test('completion: Enter goes into the list, d / f move, l types the chosen word', () => {
+test('completion: Enter goes into the list, e / f move, l types the chosen word', () => {
   const m = open('alphabet alphabet alpha beta');
   type(m, 'al');
   const ac = m.suggest();
@@ -18,7 +18,7 @@ test('completion: Enter goes into the list, d / f move, l types the chosen word'
   assert.ok(m.suggest().inList); assert.strictEqual(m.suggest().i, 0);
   m.key('f', {}); assert.strictEqual(m.suggest().i, 1);
   m.key('f', {}); assert.strictEqual(m.suggest().i, 0, 'f wraps');
-  m.key('d', {}); assert.strictEqual(m.suggest().i, 1, 'd wraps back');
+  m.key('e', {}); assert.strictEqual(m.suggest().i, 1, 'e wraps back');
   m.key('l', {});
   assert.strictEqual(line(m), 'alpha'); assert.strictEqual(m.suggest(), null, 'typed: the list goes until the text changes');
   assert.deepStrictEqual(m.history, ['alpha'], 'the typed word joins the keyword history');
@@ -58,7 +58,7 @@ test('completion: the key button bar follows the list', () => {
   assert.ok(labels().includes('Enter : 자동완성 목록'), 'with suggestions Enter reads as going into the list');
   assert.ok(labels().includes('Esc : 목록 숨기기'));
   m.key('Enter', {});
-  assert.deepStrictEqual(labels().slice(0, 6), ['d : 이전 항목', 'f : 다음 항목', 'l : 고른 단어 입력', 'Backspace : 목록 나가기', 'Enter : 목록 나가며 줄바꿈', 'Esc : 목록 숨기기']);
+  assert.deepStrictEqual(labels().slice(0, 6), ['e : 이전 항목', 'f : 다음 항목', 'l : 고른 단어 입력', 'Backspace : 목록 나가기', 'Enter : 목록 나가며 줄바꿈', 'Esc : 목록 숨기기']);
   const l = m.barKeys().find(k => k.key === 'l'); m.key(l.key, l.mods || {});
   assert.strictEqual(line(m), 'alphabet');
 });
