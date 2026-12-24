@@ -3,7 +3,7 @@
  * its status line: lines / characters / row and column), grows by a row with every new line and never shrinks; the
  * lines it covers move down. Prompts a window needs take its status line. The key button bar (always shown, scrollable,
  * a page-scroll and a position button at each end; position cycles top -> bottom -> right -> left) shows the keys of
- * the state. A cell's size comes from an invisible run of 320 characters, measured again when the size changes and
+ * the state, each as "key : what it does". A cell's size comes from an invisible run of 320 characters, measured again when the size changes and
  * when a render comes 400 ms after the last measurement.
  * Key code mode takes IME text (Hangul and any other composed text) through an invisible text area that holds the focus:
  * keys an IME is composing go to it untouched, the text being composed shows underlined at the cursor, and the finished
@@ -221,7 +221,7 @@
       saveSnippet: async (name, text) => { const l = ((await SB.KV.get(snippetsKey())) || []).filter(s => s.name !== name); l.push({ name, text }); await SB.KV.set(snippetsKey(), l); },
       deleteSnippet: async s => { const l = ((await SB.KV.get(snippetsKey())) || []).filter(x => x.name !== s.name); await SB.KV.set(snippetsKey(), l); },
       saveSettings: s => { st().witmed = s; SB.App.save(); }, saveWrap: on => { st().witmedWrap = on; SB.App.save(); },
-      theme: () => {}, dark: () => {}, help: () => toast(_t('탐색: hjkl0- · w 창 · d 삭제 · m 복제 · e 줄바꿈 · r 반복 · u/U 실행 취소/다시 · Shift+O 열기 · Shift+N 새 파일 · Shift+Q 종료'), 6000),
+      help: () => toast(_t('탐색: hjkl0- · w 창 · d 삭제 · m 복제 · e 줄바꿈 · r 반복 · u/U 실행 취소/다시 · Shift+O 열기 · Shift+N 새 파일 · Shift+Q 종료'), 6000),
     };
     model = new W.Model(o.text, { host, name: dot > 0 ? o.name.slice(0, dot) : o.name, ext: dot > 0 ? o.name.slice(dot + 1) : 'txt', eid: 'seg', settings: st().witmed, wrap: !!st().witmedWrap });
     winRows = 0; shift = false;
