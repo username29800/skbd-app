@@ -88,4 +88,15 @@ test('the key button bar: every state shows its keys as "key : what it does", an
   assert.ok(!states.nav().barKeys().some(k => k.key === 't'), 'no theme key without a theme to switch');
 });
 
+test('navigation r: the repeat count prompt starts empty; the number typed repeats the last move', async () => {
+  const m = new W.Model('a\nb\nc\nd\ne', { history: [] });
+  m.key('j', {});
+  const done = m.key('r', {});
+  assert.strictEqual(m.prompt.label, '반복 횟수'); assert.strictEqual(m.prompt.value, '', 'nothing typed in for you');
+  m.key('3', {}); m.key('Enter', {}); await done;
+  assert.strictEqual(m.cur.l, 4);
+  const again = m.key('r', {}); assert.strictEqual(m.prompt.value, ''); m.key('Enter', {}); await again;
+  assert.strictEqual(m.cur.l, 4, 'Enter on the empty prompt moves nothing');
+});
+
 run(__filename);

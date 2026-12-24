@@ -626,7 +626,7 @@
     async repeatAsk() {
       const k = this.last;
       if (!k) { this.msg = _t('반복할 이동이 없습니다'); return true; }
-      const v = await this.ask(_t('반복 횟수'), '1');
+      const v = await this.ask(_t('반복 횟수'), '');
       if (v == null) return true;
       const n = parseInt(v, 10);
       if (!(n > 0)) { this.msg = _t('횟수는 1 이상의 정수입니다'); return true; }
