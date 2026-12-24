@@ -16,7 +16,7 @@
  *                     completion from the keyword history buffer while the window is active (words typed in this session
  *                     + the words within 1 kB before and after the cursor; a word is a run of word characters, see
  *                     isWordAt): the list shows under the cursor; Enter goes into it (the first suggestion chosen), then
- *                     e the previous suggestion, f the next, d types the chosen one; Backspace leaves the list, Enter
+ *                     d the previous suggestion, f the next, e types the chosen one; Backspace leaves the list, Enter
  *                     leaves it and types a new line, any other key leaves it and does what it does; Shift+Enter or
  *                     Mod(Ctrl/Alt/Super)+Enter a new line past the completion; Esc hides the list (until the text changes)
  *     standby         one-stroke keys i a f r b d s l p e c D S O N Q (below); arrows, 0 and - still move the document cursor;
@@ -360,7 +360,7 @@
       const prefix = this.acPrefix(), items = prefix ? suggestions(prefix, this.history, this.docWords()) : [];
       return (this.ac = items.length ? { prefix, items, i: -1, r: w.r, c: w.c, line: w.lines[w.r] } : null);
     }
-    /** d in the list: the rest of the chosen word typed */
+    /** e in the list: the rest of the chosen word typed */
     acAccept() {
       const a = this.ac, x = a.items[a.i];
       this.winInsert(x.slice(a.prefix.length)); this.noteWord(x);
@@ -387,7 +387,7 @@
       const w = this.win;
       if (w.state === 'active') {
         const ac = this.suggest();
-        if (ac && ac.inList) return [S('e', _t('e 이전')), S('f', _t('f 다음')), S('d', _t('d 입력')), S('Backspace', _t('⌫ 나가기')), S('Enter', _t('⏎ 줄바꿈')), S('Escape', 'Esc')];
+        if (ac && ac.inList) return [S('d', _t('d 이전')), S('f', _t('f 다음')), S('e', _t('e 입력')), S('Backspace', _t('⌫ 나가기')), S('Enter', _t('⏎ 줄바꿈')), S('Escape', 'Esc')];
         const enter = ac ? S('Enter', _t('⏎ 목록')) : S('Enter', '⏎');
         return [edit[0], edit[1], enter, { key: 'Enter', label: 'Shift+⏎', mods: { shift: true } }].concat(edit.slice(3));
       }
@@ -657,11 +657,11 @@
       }
       if (m.alt) return false;
       const ac = this.suggest();
-      if (ac && ac.inList) { // in the suggestion list: e previous, f next, d types the chosen one; Backspace leaves; Enter leaves + a new line
+      if (ac && ac.inList) { // in the suggestion list: d previous, f next, e types the chosen one; Backspace leaves; Enter leaves + a new line
         const n = ac.items.length;
-        if (k === 'e') { ac.i = (ac.i - 1 + n) % n; return true; }
+        if (k === 'd') { ac.i = (ac.i - 1 + n) % n; return true; }
         if (k === 'f') { ac.i = (ac.i + 1) % n; return true; }
-        if (k === 'd') { this.acAccept(); this.ac = null; return true; }
+        if (k === 'e') { this.acAccept(); this.ac = null; return true; }
         if (k === 'Backspace') { ac.inList = false; ac.i = -1; return true; }
         if (k === 'Enter') { this.ac = null; return this.activeEnter(); }
         if (k === 'Escape') { this.acOff = true; this.ac = null; return true; }
