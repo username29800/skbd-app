@@ -25,9 +25,35 @@
     const cols = Math.max(10, Math.floor((scr.clientWidth - 8) / cell.w)), rows = Math.max(4, Math.floor((scr.clientHeight - 8) / cell.h));
     model.view.cols = cols; model.totalRows = rows;
   }
+  /* witmed's own themes (t in navigation mode). Each sets the screen's colours, the popups' (suggestions, snippet menu)
+   * and the status lines', and the syntax colours made for its background; the rest of each look (a glow and scan lines,
+   * shadowed grey popups, plastic) is in the page's CSS under #witmed.wt-<theme>. */
+  const TK = (keyword, type, constant, builtin, string, number, comment, operator, punctuation, fn, tag, attr, heading, emphasis, link, meta, variable) =>
+    ({ keyword, type, constant, builtin, string, number, comment, operator, punctuation, function: fn, tag, attr, heading, emphasis, link, meta, variable });
+  const WM_THEMES = {
+    // 80s Unix terminal: amber monochrome; syntax as shades of amber
+    retro0: { bg: '#140b00', fg: '#ffb000', gut: '#8a5a10', caret: '#ffb000', caretFg: '#140b00', win: 'rgba(255,176,0,.10)', st: 'rgba(255,176,0,.28)',
+      stl: '#ffb000', stlFg: '#140b00', bar: '#0e0700', pop: '#1f1200', popFg: '#ffb000', sel: '#ffb000', selFg: '#140b00',
+      tk: TK('#ffd36b', '#ffc85a', '#ffcf80', '#ffbf40', '#ff8f2a', '#ffcc66', '#9a6418', '#ffb000', '#d08c00', '#ffe0a0', '#ffd36b', '#ff9f3a', '#ffe6b0', '#ffc040', '#ffd080', '#b37a1e', '#ffb000') },
+    // 90s DOS IDE: blue screen, grey popups with a shadow, cyan status; syntax in the bright CGA colours that read on blue
+    retro10: { bg: '#0000aa', fg: '#ffff55', gut: '#aaaaaa', caret: '#ffff55', caretFg: '#0000aa', win: 'rgba(255,255,255,.08)', st: '#00aaaa',
+      stl: '#aaaaaa', stlFg: '#000000', bar: '#aaaaaa', pop: '#aaaaaa', popFg: '#000000', sel: '#00aa00', selFg: '#000000',
+      tk: TK('#ffffff', '#ffffff', '#ff55ff', '#55ffff', '#55ffff', '#ff55ff', '#aaaaaa', '#ffff55', '#ffff55', '#ffffff', '#ffffff', '#55ff55', '#ffffff', '#ffff55', '#55ffff', '#55ff55', '#ffff55') },
+    // light grey with a plastic, raised look; syntax deep enough to read on it
+    elegant: { bg: '#e9e9ec', fg: '#2a2b30', gut: '#9a9ca3', caret: '#3a6fd8', caretFg: '#ffffff', win: 'rgba(58,111,216,.10)', st: 'rgba(58,111,216,.22)',
+      stl: '#d4d4da', stlFg: '#2a2b30', bar: '#dcdce1', pop: '#f7f7f9', popFg: '#2a2b30', sel: '#3a6fd8', selFg: '#ffffff',
+      tk: TK('#2848a8', '#7a3fa8', '#a2462a', '#20768a', '#2f7d32', '#b04a1a', '#8a8d95', '#4a4d55', '#5a5d65', '#1f5fbf', '#2848a8', '#8a5a00', '#1c1d22', '#7a3fa8', '#1f5fbf', '#6a6d75', '#2a2b30') },
+  };
+  const theme = () => W.THEMES.includes(st().witmedTheme) ? st().witmedTheme : 'default';
+  const THEME_KEYS = ['--wm-caret-fg', '--wm-stl', '--wm-stl-fg', '--wm-bar', '--wm-pop', '--wm-pop-fg', '--wm-sel', '--wm-sel-fg'];
   function themeVars() {
-    const out = {};
-    if (st().editorTheme === 'sboard') {
+    const out = {}, T = WM_THEMES[theme()];
+    for (const k of THEME_KEYS) el.style.removeProperty(k); // what only witmed's themes set: gone in the default look
+    if (T) {
+      Object.assign(out, { '--wm-bg': T.bg, '--wm-fg': T.fg, '--wm-gut': T.gut, '--wm-caret': T.caret, '--wm-caret-fg': T.caretFg, '--wm-win': T.win, '--wm-st': T.st,
+        '--wm-stl': T.stl, '--wm-stl-fg': T.stlFg, '--wm-bar': T.bar, '--wm-pop': T.pop, '--wm-pop-fg': T.popFg, '--wm-sel': T.sel, '--wm-sel-fg': T.selFg });
+      for (const t of Syn.TOKENS) out['--tk-' + t] = T.tk[t];
+    } else if (st().editorTheme === 'sboard') {
       const cs = getComputedStyle(document.documentElement), v = n => cs.getPropertyValue(n).trim();
       Object.assign(out, { '--wm-bg': v('--panel'), '--wm-fg': v('--fg'), '--wm-gut': v('--muted'), '--wm-caret': v('--accent'), '--wm-win': 'color-mix(in srgb, ' + v('--accent') + ' 18%, transparent)', '--wm-st': 'color-mix(in srgb, ' + v('--accent') + ' 40%, transparent)' });
       for (const t of Syn.TOKENS) out['--tk-' + t] = ['keyword', 'type', 'tag', 'heading', 'function'].includes(t) ? v('--accent') : ['string', 'number', 'constant', 'link', 'attr'].includes(t) ? v('--point') : t === 'comment' ? v('--muted') : v('--fg');
@@ -159,7 +185,7 @@
   function drawBar() {
     const keys = model.barKeys(shift);
     const pos = st().witmedBar || 'top';
-    el.className = 'bar-' + pos;
+    el.className = 'bar-' + pos + ' wt-' + theme();
     const btns = keys.map(k => {
       if (k.action === 'shift') return h('button', { class: k.on ? 'on' : '', onclick: () => { shift = !shift; render(); } }, 'Shift');
       if (k.action === 'input') return h('button', { class: textField ? 'on' : '', onclick: () => { textField = !textField; render(); } }, textField ? _t('텍스트 필드') : _t('키 코드'));
@@ -256,7 +282,8 @@
       saveSnippet: async (name, text) => { const l = ((await SB.KV.get(snippetsKey())) || []).filter(s => s.name !== name); l.push({ name, text }); await SB.KV.set(snippetsKey(), l); },
       deleteSnippet: async s => { const l = ((await SB.KV.get(snippetsKey())) || []).filter(x => x.name !== s.name); await SB.KV.set(snippetsKey(), l); },
       saveSettings: s => { st().witmed = s; SB.App.save(); }, saveWrap: on => { st().witmedWrap = on; SB.App.save(); },
-      help: () => toast(_t('탐색: hjkl0- · w 창 · d 삭제 · m 복제 · e 줄바꿈 · r 반복 · u/U 실행 취소/다시 · Shift+O 열기 · Shift+N 새 파일 · Shift+Q 종료'), 6000),
+      theme: () => { st().witmedTheme = W.nextTheme(theme()); SB.App.save(); themeVars(); if (model) model.msg = _t('테마: {0}', _t(W.THEME_LABELS[theme()])); },
+      help: () => toast(_t('탐색: hjkl0- · w 창 · d 삭제 · m 복제 · e 줄바꿈 · r 반복 · u/U 실행 취소/다시 · t 테마 · Shift+O 열기 · Shift+N 새 파일 · Shift+Q 종료'), 6000),
     };
     model = new W.Model(o.text, { host, name: dot > 0 ? o.name.slice(0, dot) : o.name, ext: dot > 0 ? o.name.slice(dot + 1) : 'txt', eid: 'seg', settings: st().witmed, wrap: !!st().witmedWrap });
     winRows = 0; shift = false;

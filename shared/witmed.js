@@ -411,7 +411,7 @@
       if (this.mode === 'nav') {
         return [B('w', 'w', '창 열기'), B('d', 'd', '삭제 모드'), B('m', 'm', '복제 모드'), B('u', 'u', '실행 취소'), B('U', 'Shift+U', '다시 실행'), B('e', 'e', '줄바꿈 보기'),
           B('r', 'r', '이동 반복')].concat(moves(true), files,
-          this.host.theme ? [B('t', 't', '테마')] : [], this.host.dark ? [B('T', 'Shift+T', '어두운 테마')] : [], this.host.help ? [B('?', '?', '도움말')] : []);
+          this.host.theme ? [B('t', 't', '테마 바꾸기')] : [], this.host.dark ? [B('T', 'Shift+T', '어두운 테마')] : [], this.host.help ? [B('?', '?', '도움말')] : []);
       }
       if (this.mode === 'del') return [B('x', 'x', '줄 표시'), B('d', 'd', '줄 표시'), B('Enter', 'Enter', '표시한 줄 삭제'), B('q', 'q', '취소'), B('Escape', 'Esc', '취소')].concat(moves(true));
       if (this.mode === 'dup') return [B('r', 'r', '커서 마커'), B('s', 's', 'src 줄'), B('d', 'd', 'dst 줄'), B('w', 'w', '창 열기'), B('q', 'q', '탐색 모드')].concat(moves(true));
@@ -943,11 +943,16 @@
   /** which entry type a new entry of extension ext is (as the editor's "save as entry") */
   const typeForExt = ext => ext === 'md' || ext === 'markdown' ? 'markdown' : ['xml', 'html', 'htm', 'svg'].includes(ext) ? 'xml' : ['skbd', 'sbml'].includes(ext) ? 'data' : 'text';
 
+  /** witmed's own themes (apart from sboard's colour themes), t in navigation mode steps through them. default: no theme of
+   *  witmed's own, the plain look (and sboard's theme, where the pad's setting applies it) */
+  const THEMES = ['default', 'retro0', 'retro10', 'elegant'];
+  const THEME_LABELS = { default: '기본', retro0: '레트로-0', retro10: '레트로-10', elegant: 'elegant' };
+  const nextTheme = t => THEMES[(THEMES.indexOf(t) + 1) % THEMES.length]; // an unknown theme: default's next
   /** where the key button bar goes: the position buttons at its two ends step through this circular list */
   const BAR_POS = ['top', 'bottom', 'right', 'left'];
   const nextBarPos = pos => BAR_POS[(BAR_POS.indexOf(pos) + 1) % BAR_POS.length]; // an unknown position: top
 
-  const Witmed = { Model, place, parseSettings, fmtSettings, cells, indexAtCell, nextToken, findWord, isWordAt, typeForExt, wordList, suggestions, around, textDiff, normPath, folderPathOf, entryPathOf, folderByPath, entryByPath, BAR_POS, nextBarPos, DEFAULTS, TEXTUAL };
+  const Witmed = { Model, place, parseSettings, fmtSettings, cells, indexAtCell, nextToken, findWord, isWordAt, typeForExt, wordList, suggestions, around, textDiff, normPath, folderPathOf, entryPathOf, folderByPath, entryByPath, BAR_POS, nextBarPos, THEMES, THEME_LABELS, nextTheme, DEFAULTS, TEXTUAL };
 
   root.SBWitmed = Witmed;
   if (typeof module === 'object' && module.exports) module.exports = Witmed;
