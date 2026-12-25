@@ -137,4 +137,25 @@ test('with line wrapping on, the window\'s long line is drawn over as many rows 
   } finally { SB.S.settings.witmedWrap = false; }
 });
 
+test('witmed\'s own themes: t in navigation steps default -> 레트로-0 -> 레트로-10 -> elegant -> default, saved, with their colours', () => {
+  const styles = {}; const style = { cssText: '', setProperty: (k, v) => { styles[k] = v; }, removeProperty: k => { delete styles[k]; } };
+  wm().style = style;
+  SB.S.settings.witmedTheme = 'default';
+  SB.WitmedView.open({ text: 'alpha', name: 'a.js', save: async () => ({}) });
+  wm().style = style; // open keeps the element; its style is this recorder
+  const m = SB.WitmedView.model();
+  const t = () => { keydown({ key: 't', keyCode: 84 }); };
+  assert.ok(m.barKeys().some(k => k.label === 't : 테마 바꾸기'), 't is on the key button bar');
+  assert.ok(String(wm().className).includes('wt-default'));
+  t();
+  assert.strictEqual(SB.S.settings.witmedTheme, 'retro0'); assert.ok(String(wm().className).includes('wt-retro0'));
+  assert.strictEqual(styles['--wm-bg'], '#140b00'); assert.strictEqual(styles['--wm-fg'], '#ffb000'); assert.ok(styles['--tk-keyword']);
+  assert.ok(m.msg.includes('레트로-0'));
+  t(); assert.strictEqual(SB.S.settings.witmedTheme, 'retro10'); assert.strictEqual(styles['--wm-bg'], '#0000aa'); assert.strictEqual(styles['--wm-pop'], '#aaaaaa');
+  t(); assert.strictEqual(SB.S.settings.witmedTheme, 'elegant'); assert.strictEqual(styles['--wm-bg'], '#e9e9ec');
+  t(); assert.strictEqual(SB.S.settings.witmedTheme, 'default'); assert.ok(String(wm().className).includes('wt-default'));
+  assert.ok(!('--wm-pop' in styles) && !('--wm-sel' in styles), 'the default look: what only the themes set is gone (sboard\'s theme or the plain look applies)');
+  SB.WitmedView.close();
+});
+
 run(__filename);

@@ -143,7 +143,7 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
 .feed a { color: var(--point); }
 /* ---- witmed ---- */
 #witmed { position: fixed; inset: 0; z-index: 35; display: flex; flex-direction: column; background: var(--wm-bg, #1e1f22); color: var(--wm-fg, #ddd); font: 15px/1.3 ui-monospace, "SF Mono", Menlo, Consolas, "D2Coding", monospace; }
-#witmed .bar { display: flex; gap: 4px; padding: 4px; overflow-x: auto; background: rgba(127,127,127,.15); flex: none; }
+#witmed .bar { display: flex; gap: 4px; padding: 4px; overflow-x: auto; background: var(--wm-bar, rgba(127,127,127,.15)); flex: none; }
 #witmed .bar button { font: 13px ui-monospace, monospace; padding: 4px 8px; background: rgba(127,127,127,.2); color: inherit; border-color: rgba(127,127,127,.35); white-space: nowrap; }
 #witmed .bar button.on { background: var(--accent); }
 #witmed.bar-bottom { flex-direction: column-reverse; }
@@ -153,18 +153,38 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
 #witmed .scr { flex: 1; overflow: hidden; position: relative; padding: 4px; white-space: pre; }
 #witmed .ln { height: 1.3em; }
 #witmed .g { color: var(--wm-gut, #777); }
-#witmed .cur { background: var(--wm-caret, #f5c400); color: #000; }
+#witmed .cur { background: var(--wm-caret, #f5c400); color: var(--wm-caret-fg, #000); }
 #witmed .win { background: var(--wm-win, rgba(80,120,200,.28)); }
 #witmed .wst { background: var(--wm-st, rgba(80,120,200,.5)); }
-#witmed .st { background: rgba(127,127,127,.25); }
+#witmed .st { background: var(--wm-stl, rgba(127,127,127,.25)); color: var(--wm-stl-fg, inherit); }
 #witmed .mk { background: rgba(240,140,0,.45); }
-#witmed .acl { position: absolute; background: var(--wm-bg, #1e1f22); border: 1px solid rgba(127,127,127,.5); z-index: 2; }
-#witmed .acl div.sel { background: var(--accent); color: #fff; }
+#witmed .acl { position: absolute; background: var(--wm-pop, var(--wm-bg, #1e1f22)); color: var(--wm-pop-fg, inherit); border: 1px solid rgba(127,127,127,.5); z-index: 2; }
+#witmed .acl div.sel { background: var(--wm-sel, var(--accent)); color: var(--wm-sel-fg, #fff); }
 #witmed .acl.in { outline: 2px solid var(--accent); }
-#witmed .smenu { position: absolute; background: var(--wm-bg, #1e1f22); border: 1px solid var(--accent); z-index: 2; min-width: 16em; max-width: calc(100% - 8px); overflow: hidden; }
+#witmed .smenu { position: absolute; background: var(--wm-pop, var(--wm-bg, #1e1f22)); color: var(--wm-pop-fg, inherit); border: 1px solid var(--accent); z-index: 2; min-width: 16em; max-width: calc(100% - 8px); overflow: hidden; }
 #witmed .smenu div { white-space: pre; overflow: hidden; text-overflow: ellipsis; padding: 0 4px; }
 #witmed .smenu .hd { background: var(--wm-st, rgba(80,120,200,.5)); }
-#witmed .smenu .sel { background: var(--accent); color: #fff; }
+#witmed .smenu .sel { background: var(--wm-sel, var(--accent)); color: var(--wm-sel-fg, #fff); }
+/* witmed's own themes (t in navigation mode); colours come from the --wm-* variables the editor sets */
+#witmed.wt-retro0 { text-shadow: 0 0 3px rgba(255,160,0,.55); }
+#witmed.wt-retro0 .scr { background-image: repeating-linear-gradient(to bottom, rgba(0,0,0,0) 0, rgba(0,0,0,0) 2px, rgba(0,0,0,.22) 3px); }
+#witmed.wt-retro0 .bar button { background: transparent; color: #ffb000; border: 1px solid #8a5a10; border-radius: 0; }
+#witmed.wt-retro0 .bar button.on { background: #ffb000; color: #140b00; }
+#witmed.wt-retro0 .acl, #witmed.wt-retro0 .smenu { border: 1px solid #ffb000; }
+#witmed.wt-retro10 { text-shadow: none; }
+#witmed.wt-retro10 .bar button { background: #aaaaaa; color: #000; border: 0; border-radius: 0; box-shadow: 2px 2px 0 #000; }
+#witmed.wt-retro10 .bar button.on { background: #00aa00; }
+#witmed.wt-retro10 .wst { color: #000; }
+#witmed.wt-retro10 .acl, #witmed.wt-retro10 .smenu { border: 1px solid #fff; border-radius: 0; outline: none; box-shadow: 8px 8px 0 rgba(0,0,0,.85); }
+#witmed.wt-retro10 .smenu .hd { background: #aaaaaa; color: #0000aa; }
+#witmed.wt-elegant .bar { background: linear-gradient(#f8f8fa, #d9d9de); border-bottom: 1px solid #b9b9c0; box-shadow: 0 1px 3px rgba(0,0,0,.15); }
+#witmed.wt-elegant .bar button { background: linear-gradient(#ffffff, #dedee3); color: #2a2b30; border: 1px solid #b5b5bb; border-radius: 7px; box-shadow: inset 0 1px 0 #fff, 0 1px 2px rgba(0,0,0,.22); }
+#witmed.wt-elegant .bar button.on { background: linear-gradient(#5d8cf0, #2f5fc4); color: #fff; border-color: #2a54ad; }
+#witmed.wt-elegant .scr { box-shadow: inset 0 2px 6px rgba(0,0,0,.12); }
+#witmed.wt-elegant .win { box-shadow: inset 0 1px 0 rgba(255,255,255,.7); }
+#witmed.wt-elegant .wst, #witmed.wt-elegant .st { background-image: linear-gradient(rgba(255,255,255,.55), rgba(255,255,255,0)); }
+#witmed.wt-elegant .acl, #witmed.wt-elegant .smenu { border: 1px solid #c3c3ca; border-radius: 8px; box-shadow: 0 6px 18px rgba(0,0,0,.18), inset 0 1px 0 #fff; }
+#witmed.wt-elegant input.tf { border: 1px solid #b5b5bb; border-radius: 7px; background: linear-gradient(#f2f2f5, #ffffff); box-shadow: inset 0 1px 2px rgba(0,0,0,.15); }
 #witmed .smenu .mu { opacity: .7; }
 #witmed .measure { position: absolute; visibility: hidden; white-space: pre; }
 #witmed input.tf { margin: 4px; font: inherit; }
@@ -2333,7 +2353,7 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
       if (this.mode === 'nav') {
         return [B('w', 'w', '창 열기'), B('d', 'd', '삭제 모드'), B('m', 'm', '복제 모드'), B('u', 'u', '실행 취소'), B('U', 'Shift+U', '다시 실행'), B('e', 'e', '줄바꿈 보기'),
           B('r', 'r', '이동 반복')].concat(moves(true), files,
-          this.host.theme ? [B('t', 't', '테마')] : [], this.host.dark ? [B('T', 'Shift+T', '어두운 테마')] : [], this.host.help ? [B('?', '?', '도움말')] : []);
+          this.host.theme ? [B('t', 't', '테마 바꾸기')] : [], this.host.dark ? [B('T', 'Shift+T', '어두운 테마')] : [], this.host.help ? [B('?', '?', '도움말')] : []);
       }
       if (this.mode === 'del') return [B('x', 'x', '줄 표시'), B('d', 'd', '줄 표시'), B('Enter', 'Enter', '표시한 줄 삭제'), B('q', 'q', '취소'), B('Escape', 'Esc', '취소')].concat(moves(true));
       if (this.mode === 'dup') return [B('r', 'r', '커서 마커'), B('s', 's', 'src 줄'), B('d', 'd', 'dst 줄'), B('w', 'w', '창 열기'), B('q', 'q', '탐색 모드')].concat(moves(true));
@@ -2865,11 +2885,16 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
   /** which entry type a new entry of extension ext is (as the editor's "save as entry") */
   const typeForExt = ext => ext === 'md' || ext === 'markdown' ? 'markdown' : ['xml', 'html', 'htm', 'svg'].includes(ext) ? 'xml' : ['skbd', 'sbml'].includes(ext) ? 'data' : 'text';
 
+  /** witmed's own themes (apart from sboard's colour themes), t in navigation mode steps through them. default: no theme of
+   *  witmed's own, the plain look (and sboard's theme, where the pad's setting applies it) */
+  const THEMES = ['default', 'retro0', 'retro10', 'elegant'];
+  const THEME_LABELS = { default: '기본', retro0: '레트로-0', retro10: '레트로-10', elegant: 'elegant' };
+  const nextTheme = t => THEMES[(THEMES.indexOf(t) + 1) % THEMES.length]; // an unknown theme: default's next
   /** where the key button bar goes: the position buttons at its two ends step through this circular list */
   const BAR_POS = ['top', 'bottom', 'right', 'left'];
   const nextBarPos = pos => BAR_POS[(BAR_POS.indexOf(pos) + 1) % BAR_POS.length]; // an unknown position: top
 
-  const Witmed = { Model, place, parseSettings, fmtSettings, cells, indexAtCell, nextToken, findWord, isWordAt, typeForExt, wordList, suggestions, around, textDiff, normPath, folderPathOf, entryPathOf, folderByPath, entryByPath, BAR_POS, nextBarPos, DEFAULTS, TEXTUAL };
+  const Witmed = { Model, place, parseSettings, fmtSettings, cells, indexAtCell, nextToken, findWord, isWordAt, typeForExt, wordList, suggestions, around, textDiff, normPath, folderPathOf, entryPathOf, folderByPath, entryByPath, BAR_POS, nextBarPos, THEMES, THEME_LABELS, nextTheme, DEFAULTS, TEXTUAL };
 
   root.SBWitmed = Witmed;
   if (typeof module === 'object' && module.exports) module.exports = Witmed;
@@ -6143,9 +6168,35 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
     const cols = Math.max(10, Math.floor((scr.clientWidth - 8) / cell.w)), rows = Math.max(4, Math.floor((scr.clientHeight - 8) / cell.h));
     model.view.cols = cols; model.totalRows = rows;
   }
+  /* witmed's own themes (t in navigation mode). Each sets the screen's colours, the popups' (suggestions, snippet menu)
+   * and the status lines', and the syntax colours made for its background; the rest of each look (a glow and scan lines,
+   * shadowed grey popups, plastic) is in the page's CSS under #witmed.wt-<theme>. */
+  const TK = (keyword, type, constant, builtin, string, number, comment, operator, punctuation, fn, tag, attr, heading, emphasis, link, meta, variable) =>
+    ({ keyword, type, constant, builtin, string, number, comment, operator, punctuation, function: fn, tag, attr, heading, emphasis, link, meta, variable });
+  const WM_THEMES = {
+    // 80s Unix terminal: amber monochrome; syntax as shades of amber
+    retro0: { bg: '#140b00', fg: '#ffb000', gut: '#8a5a10', caret: '#ffb000', caretFg: '#140b00', win: 'rgba(255,176,0,.10)', st: 'rgba(255,176,0,.28)',
+      stl: '#ffb000', stlFg: '#140b00', bar: '#0e0700', pop: '#1f1200', popFg: '#ffb000', sel: '#ffb000', selFg: '#140b00',
+      tk: TK('#ffd36b', '#ffc85a', '#ffcf80', '#ffbf40', '#ff8f2a', '#ffcc66', '#9a6418', '#ffb000', '#d08c00', '#ffe0a0', '#ffd36b', '#ff9f3a', '#ffe6b0', '#ffc040', '#ffd080', '#b37a1e', '#ffb000') },
+    // 90s DOS IDE: blue screen, grey popups with a shadow, cyan status; syntax in the bright CGA colours that read on blue
+    retro10: { bg: '#0000aa', fg: '#ffff55', gut: '#aaaaaa', caret: '#ffff55', caretFg: '#0000aa', win: 'rgba(255,255,255,.08)', st: '#00aaaa',
+      stl: '#aaaaaa', stlFg: '#000000', bar: '#aaaaaa', pop: '#aaaaaa', popFg: '#000000', sel: '#00aa00', selFg: '#000000',
+      tk: TK('#ffffff', '#ffffff', '#ff55ff', '#55ffff', '#55ffff', '#ff55ff', '#aaaaaa', '#ffff55', '#ffff55', '#ffffff', '#ffffff', '#55ff55', '#ffffff', '#ffff55', '#55ffff', '#55ff55', '#ffff55') },
+    // light grey with a plastic, raised look; syntax deep enough to read on it
+    elegant: { bg: '#e9e9ec', fg: '#2a2b30', gut: '#9a9ca3', caret: '#3a6fd8', caretFg: '#ffffff', win: 'rgba(58,111,216,.10)', st: 'rgba(58,111,216,.22)',
+      stl: '#d4d4da', stlFg: '#2a2b30', bar: '#dcdce1', pop: '#f7f7f9', popFg: '#2a2b30', sel: '#3a6fd8', selFg: '#ffffff',
+      tk: TK('#2848a8', '#7a3fa8', '#a2462a', '#20768a', '#2f7d32', '#b04a1a', '#8a8d95', '#4a4d55', '#5a5d65', '#1f5fbf', '#2848a8', '#8a5a00', '#1c1d22', '#7a3fa8', '#1f5fbf', '#6a6d75', '#2a2b30') },
+  };
+  const theme = () => W.THEMES.includes(st().witmedTheme) ? st().witmedTheme : 'default';
+  const THEME_KEYS = ['--wm-caret-fg', '--wm-stl', '--wm-stl-fg', '--wm-bar', '--wm-pop', '--wm-pop-fg', '--wm-sel', '--wm-sel-fg'];
   function themeVars() {
-    const out = {};
-    if (st().editorTheme === 'sboard') {
+    const out = {}, T = WM_THEMES[theme()];
+    for (const k of THEME_KEYS) el.style.removeProperty(k); // what only witmed's themes set: gone in the default look
+    if (T) {
+      Object.assign(out, { '--wm-bg': T.bg, '--wm-fg': T.fg, '--wm-gut': T.gut, '--wm-caret': T.caret, '--wm-caret-fg': T.caretFg, '--wm-win': T.win, '--wm-st': T.st,
+        '--wm-stl': T.stl, '--wm-stl-fg': T.stlFg, '--wm-bar': T.bar, '--wm-pop': T.pop, '--wm-pop-fg': T.popFg, '--wm-sel': T.sel, '--wm-sel-fg': T.selFg });
+      for (const t of Syn.TOKENS) out['--tk-' + t] = T.tk[t];
+    } else if (st().editorTheme === 'sboard') {
       const cs = getComputedStyle(document.documentElement), v = n => cs.getPropertyValue(n).trim();
       Object.assign(out, { '--wm-bg': v('--panel'), '--wm-fg': v('--fg'), '--wm-gut': v('--muted'), '--wm-caret': v('--accent'), '--wm-win': 'color-mix(in srgb, ' + v('--accent') + ' 18%, transparent)', '--wm-st': 'color-mix(in srgb, ' + v('--accent') + ' 40%, transparent)' });
       for (const t of Syn.TOKENS) out['--tk-' + t] = ['keyword', 'type', 'tag', 'heading', 'function'].includes(t) ? v('--accent') : ['string', 'number', 'constant', 'link', 'attr'].includes(t) ? v('--point') : t === 'comment' ? v('--muted') : v('--fg');
@@ -6277,7 +6328,7 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
   function drawBar() {
     const keys = model.barKeys(shift);
     const pos = st().witmedBar || 'top';
-    el.className = 'bar-' + pos;
+    el.className = 'bar-' + pos + ' wt-' + theme();
     const btns = keys.map(k => {
       if (k.action === 'shift') return h('button', { class: k.on ? 'on' : '', onclick: () => { shift = !shift; render(); } }, 'Shift');
       if (k.action === 'input') return h('button', { class: textField ? 'on' : '', onclick: () => { textField = !textField; render(); } }, textField ? _t('텍스트 필드') : _t('키 코드'));
@@ -6374,7 +6425,8 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
       saveSnippet: async (name, text) => { const l = ((await SB.KV.get(snippetsKey())) || []).filter(s => s.name !== name); l.push({ name, text }); await SB.KV.set(snippetsKey(), l); },
       deleteSnippet: async s => { const l = ((await SB.KV.get(snippetsKey())) || []).filter(x => x.name !== s.name); await SB.KV.set(snippetsKey(), l); },
       saveSettings: s => { st().witmed = s; SB.App.save(); }, saveWrap: on => { st().witmedWrap = on; SB.App.save(); },
-      help: () => toast(_t('탐색: hjkl0- · w 창 · d 삭제 · m 복제 · e 줄바꿈 · r 반복 · u/U 실행 취소/다시 · Shift+O 열기 · Shift+N 새 파일 · Shift+Q 종료'), 6000),
+      theme: () => { st().witmedTheme = W.nextTheme(theme()); SB.App.save(); themeVars(); if (model) model.msg = _t('테마: {0}', _t(W.THEME_LABELS[theme()])); },
+      help: () => toast(_t('탐색: hjkl0- · w 창 · d 삭제 · m 복제 · e 줄바꿈 · r 반복 · u/U 실행 취소/다시 · t 테마 · Shift+O 열기 · Shift+N 새 파일 · Shift+Q 종료'), 6000),
     };
     model = new W.Model(o.text, { host, name: dot > 0 ? o.name.slice(0, dot) : o.name, ext: dot > 0 ? o.name.slice(dot + 1) : 'txt', eid: 'seg', settings: st().witmed, wrap: !!st().witmedWrap });
     winRows = 0; shift = false;
